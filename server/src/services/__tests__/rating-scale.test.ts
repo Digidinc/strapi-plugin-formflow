@@ -135,7 +135,11 @@ const run = async () => {
     updatedAt: '2026-01-01T00:00:00.000Z',
     fields: [{ id: 'f-score', ...nps({ required: true }) }],
   };
-  const rows: Array<{ data: Record<string, unknown>; metadata: Record<string, unknown> }> = [];
+  const rows: Array<{
+    data: Record<string, unknown>;
+    metadata: Record<string, unknown>;
+    updatedAt?: string;
+  }> = [];
   const draftStrapi: any = {
     plugin: () => ({
       service: (name: string) =>
@@ -147,11 +151,17 @@ const run = async () => {
     }),
     documents: () => ({
       create: async ({ data }: any) => {
-        rows.push({ data: data.data, metadata: data.metadata });
+        // Strapi stamps updatedAt on create; save & resume expiry reads it.
+        rows.push({
+          data: data.data,
+          metadata: data.metadata,
+          updatedAt: new Date().toISOString(),
+        });
       },
       findMany: async () => rows,
       update: async () => undefined,
     }),
+    config: { get: (_key: string, fallback: unknown) => fallback },
   };
   const submissions = submissionService({ strapi: draftStrapi });
   const untouched = await submissions.savePartial('nps', { score: '' }, {} as any);
