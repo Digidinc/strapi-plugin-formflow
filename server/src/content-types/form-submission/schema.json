@@ -52,6 +52,9 @@
     },
     "approvalNote": {
       "type": "text"
+    },
+    "expiresAt": {
+      "type": "datetime"
     }
   }
 }

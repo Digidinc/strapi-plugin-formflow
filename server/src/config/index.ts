@@ -18,7 +18,7 @@
  *   no cron job is registered).
  *
  * `saveResumeExpiryDays` (default 30) is how long a save & resume token keeps
- * working after the draft was last saved. Expired tokens are rejected and a
+ * working after the draft was started (saves do not extend it). Expired tokens are rejected and a
  * daily cron deletes expired drafts.
  */
 /**
@@ -51,7 +51,7 @@ export interface FormFlowConfig {
    */
   dataRetentionDays: number;
   /**
-   * Days a save & resume token stays valid after its draft was last saved.
+   * Days a save & resume token stays valid after its draft was started.
    * Default `30`. Must be an integer from 1 to 3650 (checked at startup).
    */
   saveResumeExpiryDays: number;

@@ -151,8 +151,8 @@ export interface StepValidationResult {
 /**
  * Result of persisting a partial (save & resume) submission. The `resumeToken`
  * is the opaque key the client stores and replays to resume; `expiresAt` is the
- * ISO timestamp after which the token stops working unless the draft is saved
- * again (see `saveResumeExpiryDays`).
+ * ISO timestamp after which the token stops working. It is fixed when the draft
+ * is started (`saveResumeExpiryDays` later) and saves never extend it.
  */
 export interface PartialSubmissionResult {
   resumeToken: string;
@@ -243,7 +243,7 @@ const withDefaultDraftExclusion = (
 };
 
 /**
- * Days a save & resume draft stays resumable after it was last saved, used when
+ * Days a save & resume draft stays resumable after it was started, used when
  * the plugin config does not set `saveResumeExpiryDays`.
  */
 export const DEFAULT_SAVE_RESUME_EXPIRY_DAYS = 30;
@@ -251,8 +251,9 @@ export const DEFAULT_SAVE_RESUME_EXPIRY_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Lifetime of a save & resume draft in milliseconds. A draft expires this long
- * after its row was last written (`updatedAt`), so every save slides the expiry.
+ * Lifetime of a save & resume draft in milliseconds. It is applied once, when
+ * the draft is created: the draft's `expiresAt` is fixed then and saves never
+ * extend it.
  */
 const resumeExpiryMs = (strapi: Core.Strapi): number => {
   const config = strapi.config.get(PLUGIN_CONFIG_ID, {}) as { saveResumeExpiryDays?: number };
@@ -275,24 +276,36 @@ const resumeTokenIssuedAt = (token: string): number | null => {
   return match ? parseInt(match[1], 36) : null;
 };
 
-/**
- * The `updatedAt` a write actually stored, which is what getPartial checks.
- * `fallback` is a time taken before the write, so using it when the value is
- * missing or unparseable can only understate the expiry, never overstate it.
- */
-const storedTime = (value: string | Date | undefined, fallback: number): number => {
-  const time = new Date(value ?? fallback).getTime();
-  return Number.isNaN(time) ? fallback : time;
+type DraftRow = {
+  id: number;
+  updatedAt?: string | Date | null;
+  expiresAt?: string | Date | null;
 };
 
 /**
- * A resave only claims a draft with more than this much life left, and distrusts
- * a claim that took this long (it may have waited on a row lock past expiry).
+ * The draft's fixed expiry. Drafts saved before expiry existed have no
+ * `expiresAt`; they get `updatedAt` + the window once, the first time they are
+ * touched (only if still unset, so concurrent requests agree). If that write
+ * fails, the computed value is used for this request and written next time.
  */
-const CLAIM_MARGIN_MS = 60_000;
-
-/** `updatedAt` written to mark a draft expired; no claim cutoff can match it. */
-const EXPIRED_MARK = new Date(0);
+const draftExpiresAt = async (strapi: Core.Strapi, row: DraftRow): Promise<Date> => {
+  if (row.expiresAt) return new Date(row.expiresAt);
+  const expiresAt = new Date(new Date(row.updatedAt ?? 0).getTime() + resumeExpiryMs(strapi));
+  try {
+    const query = strapi.db.query(SUBMISSION_CONTENT_TYPE_UID);
+    const { count } = await query.updateMany({
+      where: { id: row.id, expiresAt: { $null: true } },
+      data: { expiresAt },
+    });
+    if (count === 0) {
+      const stored = await query.findOne({ select: ['expiresAt'], where: { id: row.id } });
+      if (stored?.expiresAt) return new Date(stored.expiresAt);
+    }
+  } catch (error) {
+    strapi.log.warn(`[FormFlow] Could not store a legacy draft's expiry: ${error}`);
+  }
+  return expiresAt;
+};
 
 const resumeTokenExpiredError = () => ({
   status: 410,
@@ -1276,8 +1289,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param partialData - Raw, possibly-incomplete submission data (keyed by name)
    * @param metadata - Client metadata (IP, user agent, etc.)
    * @param resumeToken - When provided, updates the matching live draft. An
-   *   unknown or expired token starts a new draft with a new token instead.
-   * @returns The resume token and its ISO expiry (`saveResumeExpiryDays` out)
+   *   unknown or expired token (or a write that cannot happen) starts a new
+   *   draft with a new token instead.
+   * @returns The resume token and its fixed ISO expiry
    * @throws { status: 402 } when the license is not entitled
    * @throws Error if the form is not found or inactive
    */
@@ -1321,87 +1335,43 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Partial data is incomplete by definition: sanitize (strip unknown fields,
     // coerce types) but do NOT validate, upload files, or trigger hooks.
     const sanitizedData = validationService.sanitize(form.fields || [], draftData);
-    const expiryMs = resumeExpiryMs(strapi);
-
     // Resume an existing draft when a token is replayed, otherwise create a new one.
     if (resumeToken) {
       // The token lives inside the `metadata` JSON column. Querying JSON sub-keys
       // is not portable across DB connectors, so filter by the relational/enum
       // columns (form + draft status) and match the token in memory. Drafts per
-      // form are bounded by expiry, so this stays cheap. The date filter is only
-      // a prefilter; the binding expiry decision is the conditional update below.
+      // form are bounded by the daily cleanup, so this stays cheap.
       const drafts = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).findMany({
-        filters: {
-          status: 'draft',
-          form: { documentId: form.documentId },
-          updatedAt: { $gt: new Date(Date.now() - expiryMs).toISOString() },
-        },
-      })) as unknown as Array<{
-        id: number;
-        documentId: string;
-        metadata?: Record<string, unknown>;
-      }>;
+        filters: { status: 'draft', form: { documentId: form.documentId } },
+      })) as unknown as Array<DraftRow & { metadata?: Record<string, unknown> }>;
 
       const existing = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
 
       if (existing) {
-        // One conditional UPDATE decides expiry and extends it in the same
-        // statement, with no lock or transaction (which SQLite cannot do
-        // without SQLITE_BUSY). It only matches a draft with more than
-        // CLAIM_MARGIN_MS of life left, so even a claim that waits on row
-        // contention commits before the draft expires, unless it waited that
-        // long, which the re-check below catches. A draft getPartial has
-        // already answered 410 for carries EXPIRED_MARK and can never match.
-        // If nothing matches, the save falls through to a new draft and token.
-        const claimedAt = Date.now();
+        // The expiry is fixed, so a resave only writes the values, and only
+        // while the draft is still valid: one conditional UPDATE, no lock, no
+        // extension. If it cannot write for any reason (expired, deleted, a
+        // lock timeout) or it lands at or after expiry (it waited on a lock),
+        // the save goes into a new draft and token instead of failing.
         let count = 0;
+        let expiresAt: Date | null = null;
         try {
+          expiresAt = await draftExpiresAt(strapi, existing);
+          const now = new Date();
           ({ count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
-            where: {
-              id: existing.id,
-              status: 'draft',
-              updatedAt: { $gt: new Date(claimedAt - expiryMs + CLAIM_MARGIN_MS) },
-            },
-            data: { updatedAt: new Date(claimedAt) },
-          }));
-        } catch (error) {
-          // e.g. a MySQL lock wait timeout: the claim did not apply, so keep the
-          // old draft as it is and save into a new one rather than failing.
-          strapi.log.warn(`[FormFlow] Save & resume claim failed, starting a new draft: ${error}`);
-        }
-
-        if (count > 0 && Date.now() - claimedAt >= CLAIM_MARGIN_MS) {
-          // The claim may have committed after the draft expired: re-expire the
-          // row (unless a later save has written since) and use a new draft.
-          await strapi.db
-            .query(SUBMISSION_CONTENT_TYPE_UID)
-            .updateMany({
-              where: { id: existing.id, updatedAt: new Date(claimedAt) },
-              data: { updatedAt: EXPIRED_MARK },
-            })
-            .catch((error: unknown) =>
-              strapi.log.warn(`[FormFlow] Save & resume re-expire failed: ${error}`)
-            );
-        } else if (count > 0) {
-          // The claim just made the draft live for a full window, so the
-          // cleanup cannot remove it now. Write the values through the Document
-          // Service so lifecycles and middleware run.
-          const updated = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).update({
-            documentId: existing.documentId,
+            where: { id: existing.id, status: 'draft', expiresAt: { $gt: now } },
             data: {
               data: sanitizedData,
-              metadata: {
-                ...(existing.metadata || {}),
-                resumeToken,
-                updatedAt: new Date().toISOString(),
-              },
-            } as Record<string, unknown>,
-          })) as { updatedAt?: string | Date } | null;
+              metadata: { ...(existing.metadata || {}), resumeToken, updatedAt: now.toISOString() },
+              updatedAt: now,
+            },
+          }));
+        } catch (error) {
+          strapi.log.warn(`[FormFlow] Save & resume write failed, starting a new draft: ${error}`);
+        }
 
-          if (updated) {
-            const storedAt = storedTime(updated.updatedAt, claimedAt);
-            return { resumeToken, expiresAt: new Date(storedAt + expiryMs).toISOString() };
-          }
+        if (count > 0 && expiresAt && Date.now() < expiresAt.getTime()) {
+          return { resumeToken, expiresAt: expiresAt.toISOString() };
         }
       }
     }
@@ -1410,8 +1380,10 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // draft's own timestamps (getPartial's purged-token rule relies on that).
     const issuedAt = new Date();
     const newToken = createResumeToken(issuedAt);
+    // Fixed once, here: the link is valid for the window from when the draft was started.
+    const expiresAt = new Date(issuedAt.getTime() + resumeExpiryMs(strapi));
 
-    const created = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).create({
+    await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).create({
       data: {
         form: form.documentId,
         data: sanitizedData,
@@ -1421,15 +1393,11 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
           formVersion: form.updatedAt,
         },
         status: 'draft' as SubmissionStatus,
+        expiresAt,
       },
-    })) as { updatedAt?: string | Date } | null;
+    });
 
-    return {
-      resumeToken: newToken,
-      expiresAt: new Date(
-        storedTime(created?.updatedAt, issuedAt.getTime()) + expiryMs
-      ).toISOString(),
-    };
+    return { resumeToken: newToken, expiresAt: expiresAt.toISOString() };
   },
 
   /**
@@ -1438,7 +1406,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * Save & resume is a Pro feature: throws a typed 402 when unentitled (the
    * public controller maps it to HTTP 402). Returns `null` when no draft matches
    * the token (the controller maps that to a 404), and throws a typed 410 when
-   * the draft has outlived `saveResumeExpiryDays` since it was last saved.
+   * the draft's fixed `expiresAt` has passed.
    *
    * @param slug - Form slug identifier
    * @param resumeToken - The token returned by {@link savePartial}
@@ -1470,46 +1438,24 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         status: 'draft',
         form: { documentId: form.documentId },
       },
-    })) as unknown as Array<{
-      id: number;
-      data: Record<string, unknown>;
-      metadata: Record<string, unknown>;
-      updatedAt?: string | Date;
-    }>;
+    })) as unknown as Array<
+      DraftRow & { data: Record<string, unknown>; metadata: Record<string, unknown> }
+    >;
 
-    let record = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
-    const expiryMs = resumeExpiryMs(strapi);
+    const record = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
     const now = Date.now();
 
-    // Enforced here, not only by the cleanup cron, so a token stops working the
-    // moment it expires. Found-but-expired is a 410 so clients can tell it apart.
-    if (record && new Date(record.updatedAt ?? 0).getTime() + expiryMs <= now) {
-      // Record the 410 before answering it: mark the draft expired, but only if
-      // it is still expired (a concurrent save may have just extended it). No
-      // claim can match a marked draft, so this token never answers 200 again.
-      const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
-        where: { id: record.id, status: 'draft', updatedAt: { $lte: new Date(now - expiryMs) } },
-        data: { updatedAt: EXPIRED_MARK },
-      });
-      if (count > 0) {
-        throw resumeTokenExpiredError();
-      }
-      // A concurrent save won (or the draft was just deleted): answer from the
-      // row as it is now. If that row is expired again, only a stalled claim's
-      // re-expire (EXPIRED_MARK) can have done it, so a 410 is consistent.
-      record = (await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).findOne({
-        where: { id: record.id, status: 'draft' },
-      })) as typeof record;
-      if (record && new Date(record.updatedAt ?? 0).getTime() + expiryMs <= now) {
-        throw resumeTokenExpiredError();
-      }
+    // The same check everywhere: valid only while now < expiresAt. The expiry
+    // never moves, so once a token answers 410 it keeps answering 410.
+    if (record && now >= (await draftExpiresAt(strapi, record)).getTime()) {
+      throw resumeTokenExpiredError();
     }
 
     if (!record) {
       // Fixed rule, independent of the current config: cleanup only purges a
       // draft after it expired, expiry is at least MIN_SAVE_RESUME_EXPIRY_DAYS
-      // after the last save, and the last save is never earlier than the
-      // token's issue time. So a purged draft's token is always at least that
+      // after the draft was created (or last saved, for legacy drafts), and that
+      // is never earlier than the token's issue time. So a purged draft's token is always at least that
       // old, and a missing draft with such a token is answered as expired. A
       // younger token cannot have been purged by expiry, so it stays a 404.
       // A forged token only gets 410 over 404.
@@ -1524,19 +1470,31 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
   },
 
   /**
-   * Delete save & resume drafts that have expired (not saved again within
-   * `saveResumeExpiryDays`). Runs from a daily cron that is not license-gated, so
-   * drafts are still cleaned up after a Pro license lapses.
+   * Delete save & resume drafts whose fixed `expiresAt` has passed. Runs from a
+   * daily cron that is not license-gated, so drafts are still cleaned up after a
+   * Pro license lapses. Drafts saved before expiry existed get their expiry
+   * first (`updatedAt` + the window).
    *
-   * A single set-based DELETE is idempotent, so it is safe when every instance
+   * The DELETE is set-based and idempotent, so it is safe when every instance
    * of a multi-node deployment runs the cron at the same time.
    *
    * @returns The number of drafts deleted
    */
   async deleteExpiredDrafts(): Promise<number> {
-    const cutoff = new Date(Date.now() - resumeExpiryMs(strapi));
-    const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).deleteMany({
-      where: { status: 'draft', updatedAt: { $lt: cutoff } },
+    const query = strapi.db.query(SUBMISSION_CONTENT_TYPE_UID);
+    // shortcut: backfills up to 1000 legacy drafts per run; later runs (and
+    // getPartial/savePartial on touch) handle the rest.
+    const legacy = (await query.findMany({
+      select: ['id', 'updatedAt', 'expiresAt'],
+      where: { status: 'draft', expiresAt: { $null: true } },
+      limit: 1000,
+    })) as DraftRow[];
+    for (const row of legacy) {
+      await draftExpiresAt(strapi, row);
+    }
+
+    const { count } = await query.deleteMany({
+      where: { status: 'draft', expiresAt: { $lt: new Date() } },
     });
     return count;
   },

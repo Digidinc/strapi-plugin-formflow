@@ -85,7 +85,7 @@ All public endpoints are under `/api/formflow` and are unauthenticated by defaul
 
 - `GET /api/formflow/forms/:slug` — fetch a sanitized public schema, optionally with a `locale`.
 - `POST /api/formflow/forms/:slug/submit` — submit JSON or multipart form data.
-- `POST /api/formflow/forms/:slug/partial` and `GET /api/formflow/forms/:slug/partial/:resumeToken` — save and resume a partial submission. A resume token expires `saveResumeExpiryDays` (default 30) after the draft was last saved; loading an expired token returns HTTP `410` with `ResumeTokenExpiredError`, and saving with one starts a new draft with a new token.
+- `POST /api/formflow/forms/:slug/partial` and `GET /api/formflow/forms/:slug/partial/:resumeToken` — save and resume a partial submission. A resume link is valid for `saveResumeExpiryDays` (default 30) from when the draft was started; saves do not extend it. Loading an expired token returns HTTP `410` with `ResumeTokenExpiredError`, and saving with one starts a new draft with a new token.
 - `POST /api/formflow/forms/:slug/analytics/start` — record a form-start event for the headless SDKs.
 
 Server-only values, including CAPTCHA secret keys, are not exposed in the public schema.
@@ -115,7 +115,13 @@ module.exports = () => ({
 });
 ```
 
-Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default. `saveResumeExpiryDays` (a whole number from 1 to 3650, checked at startup) sets how many days a save-and-resume token keeps working after the draft was last saved (each save restarts the clock); a daily job deletes expired drafts, including after a license lapses. Tokens carry their issue time, so a token whose draft was already deleted still answers `410` rather than `404`. Once a token has answered `410` it stays expired, even if `saveResumeExpiryDays` is raised later. Note that the `dataRetentionDays` job deletes every submission older than the retention window by creation date, drafts included. So when the window is shorter than a draft's life it can delete a draft that is still live, before its `expiresAt`. That token then answers `410`, or `404` if it was issued before token expiry existed, and the visitor has to start the form again.
+Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default.
+
+`saveResumeExpiryDays` (a whole number from 1 to 3650, checked at startup) sets how many days a save-and-resume link stays valid from when the draft was started. The draft's `expiresAt` is fixed at creation and saves never extend it: a token works while the current time is before `expiresAt` and, once expired, it stays expired. Changing the option affects new drafts only. A daily job deletes expired drafts, including after a license lapses. Tokens carry their issue time, so a token whose draft was already deleted still answers `410` rather than `404`. Drafts saved by an older plugin version have no `expiresAt`; they get one (their last save plus the window) the first time they are loaded, saved or cleaned up.
+
+When upgrading a multi-instance deployment, expiry is enforced only once every instance runs this version: older versions ignore `expiresAt`, so while they still serve requests they keep loading and saving expired drafts. Keep server clocks in sync (NTP), since each instance compares `expiresAt` with its own clock.
+
+The `dataRetentionDays` job deletes every submission older than the retention window by creation date, drafts included. So when the window is shorter than `saveResumeExpiryDays` it can delete a draft before its `expiresAt`. That token then answers `410`, or `404` if it was issued by an older plugin version, and the visitor has to start the form again.
 
 ### Site URL and license activations
 

@@ -138,7 +138,7 @@ const run = async () => {
   const rows: Array<{
     data: Record<string, unknown>;
     metadata: Record<string, unknown>;
-    updatedAt?: string;
+    expiresAt?: Date;
   }> = [];
   const draftStrapi: any = {
     plugin: () => ({
@@ -151,12 +151,8 @@ const run = async () => {
     }),
     documents: () => ({
       create: async ({ data }: any) => {
-        // Strapi stamps updatedAt on create; save & resume expiry reads it.
-        rows.push({
-          data: data.data,
-          metadata: data.metadata,
-          updatedAt: new Date().toISOString(),
-        });
+        // Strapi stores what savePartial sends, including the fixed expiresAt.
+        rows.push({ data: data.data, metadata: data.metadata, expiresAt: data.expiresAt });
       },
       findMany: async () => rows,
       update: async () => undefined,

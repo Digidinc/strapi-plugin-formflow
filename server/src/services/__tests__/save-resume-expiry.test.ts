@@ -24,53 +24,56 @@ interface Draft {
   data: Record<string, unknown>;
   metadata: Record<string, unknown>;
   updatedAt: string;
+  expiresAt: string | null;
 }
 
-const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString();
+/** Shifts the service's clock (Date.now) to simulate time passing mid-request. */
+const realNow = Date.now;
+let clockOffset = 0;
+Date.now = () => realNow() + clockOffset;
+
+const at = (daysFromNow: number) => new Date(Date.now() + daysFromNow * DAY_MS).toISOString();
 /** A token in the current `<issued ms base36>.<hex>` format. */
 const tokenIssued = (daysBack: number) =>
   `${(Date.now() - daysBack * DAY_MS).toString(36)}.${HEX64}`;
 
 const drafts: Draft[] = [];
-const addDraft = (id: number, resumeToken: string, updatedAt: string) => {
+let nextId = 1;
+const addDraft = (resumeToken: string, expiresAt: string | null, updatedAt = at(-1)) => {
+  const id = nextId++;
   drafts.push({
     id,
     documentId: `doc-${id}`,
     status: 'draft',
-    data: {},
+    data: { name: `draft ${id}` },
     metadata: { resumeToken },
     updatedAt,
+    expiresAt,
   });
+  return id;
 };
-const draft = (id: number) => drafts.find((d) => d.id === id);
+const draft = (id: number) => drafts.find((d) => d.id === id)!;
 const remove = (id: number) =>
   drafts.splice(
     drafts.findIndex((d) => d.id === id),
     1
   );
 
-addDraft(1, 'live-token', daysAgo(EXPIRY_DAYS - 1));
-addDraft(2, 'expired-token', daysAgo(EXPIRY_DAYS + 1));
-drafts[0].data = { name: 'Ada' };
-
-const created: Array<Record<string, unknown>> = [];
-const claims: number[] = [];
-const updates: string[] = [];
-const deleteManyCalls: Array<Record<string, any>> = [];
-let configuredDays: number | undefined = EXPIRY_DAYS;
-/** Hooks that simulate a concurrent cleanup or admin action at precise points. */
-let beforeClaim: (() => unknown) | null = null;
-let beforeMark: (() => unknown) | null = null;
-let beforeReRead: (() => unknown) | null = null;
-const marks: number[] = [];
+const created: Array<Record<string, any>> = [];
 const warnings: string[] = [];
-/** Shifts the service's clock (Date.now) to simulate time passing mid-request. */
-const realNow = Date.now;
-let clockOffset = 0;
-Date.now = () => realNow() + clockOffset;
-let beforeDocumentUpdate: (() => void) | null = null;
-/** What the DB reports as the new row's `updatedAt` on create. */
-let createdUpdatedAt: string | undefined;
+let configuredDays: number | undefined = EXPIRY_DAYS;
+/** Runs inside updateMany, before the row is matched (a wait, a delete, a lock timeout). */
+let beforeWrite: (() => unknown) | null = null;
+
+const matches = (d: Draft, where: Record<string, any>) => {
+  if (where.id !== undefined && d.id !== where.id) return false;
+  if (where.status !== undefined && d.status !== where.status) return false;
+  const e = where.expiresAt;
+  if (e?.$gt) return d.expiresAt !== null && new Date(d.expiresAt) > e.$gt;
+  if (e?.$lt) return d.expiresAt !== null && new Date(d.expiresAt) < e.$lt;
+  if (e?.$null) return d.expiresAt === null;
+  return true;
+};
 
 const strapi: any = {
   plugin() {
@@ -86,35 +89,19 @@ const strapi: any = {
   },
   documents() {
     return {
-      // Emulates the DB filter: status + the optional `updatedAt.$gt` prefilter.
       async findMany({ filters }: { filters: Record<string, any> }) {
-        const after = filters.updatedAt?.$gt;
-        return drafts
-          .filter((d) => d.status === filters.status && (!after || d.updatedAt > after))
-          .map((d) => ({ ...d }));
+        return drafts.filter((d) => d.status === filters.status).map((d) => ({ ...d }));
       },
-      async create({ data }: { data: Record<string, unknown> }) {
+      async create({ data }: { data: Record<string, any> }) {
         created.push(data);
-        return { ...data, updatedAt: createdUpdatedAt };
-      },
-      // Like Strapi: returns null for a missing document, and the timestamps
-      // lifecycle stamps updatedAt at write time.
-      async update({ documentId, data }: { documentId: string; data: Record<string, any> }) {
-        beforeDocumentUpdate?.();
-        const row = drafts.find((d) => d.documentId === documentId);
-        if (!row) return null;
-        row.data = data.data;
-        row.updatedAt = new Date().toISOString();
-        updates.push(documentId);
-        return { ...row };
+        return { ...data };
       },
     };
   },
   db: {
     query() {
       return {
-        // Emulates a single conditional UPDATE: WHERE id [AND status] AND updatedAt
-        // > cutoff (claim) | <= cutoff (expired mark) | = exact (re-expire).
+        // Emulates one conditional UPDATE … WHERE id [AND status] [AND expiresAt …].
         async updateMany({
           where,
           data,
@@ -122,30 +109,29 @@ const strapi: any = {
           where: Record<string, any>;
           data: Record<string, any>;
         }) {
-          const isClaim = Boolean(where.updatedAt?.$gt);
-          await (isClaim ? beforeClaim?.() : beforeMark?.());
-          const row = drafts.find((d) => {
-            if (d.id !== where.id || (where.status && d.status !== where.status)) return false;
-            const at = new Date(d.updatedAt).getTime();
-            const w = where.updatedAt;
-            if (w.$gt) return at > w.$gt.getTime();
-            if (w.$lte) return at <= w.$lte.getTime();
-            return at === w.getTime();
-          });
+          await beforeWrite?.();
+          const row = drafts.find((d) => matches(d, where));
           if (!row) return { count: 0 };
-          row.updatedAt = data.updatedAt.toISOString();
-          if (isClaim) claims.push(row.id);
-          else marks.push(row.id);
+          if (data.data) row.data = data.data;
+          if (data.metadata) row.metadata = data.metadata;
+          if (data.updatedAt) row.updatedAt = data.updatedAt.toISOString();
+          if (data.expiresAt) row.expiresAt = data.expiresAt.toISOString();
           return { count: 1 };
         },
         async findOne({ where }: { where: Record<string, any> }) {
-          await beforeReRead?.();
-          const row = drafts.find((d) => d.id === where.id && d.status === where.status);
+          const row = drafts.find((d) => d.id === where.id);
           return row ? { ...row } : null;
         },
-        async deleteMany(params: Record<string, any>) {
-          deleteManyCalls.push(params);
-          return { count: 3 };
+        async findMany({ where, limit }: { where: Record<string, any>; limit: number }) {
+          return drafts
+            .filter((d) => matches(d, where))
+            .slice(0, limit)
+            .map((d) => ({ ...d }));
+        },
+        async deleteMany({ where }: { where: Record<string, any> }) {
+          const doomed = drafts.filter((d) => matches(d, where)).map((d) => d.id);
+          doomed.forEach(remove);
+          return { count: doomed.length };
         },
       };
     },
@@ -162,11 +148,11 @@ const service = submissionService({ strapi });
 const metadata = { ipAddress: '127.0.0.1', submittedAt: '2026-01-01T00:00:00.000Z' };
 const save = (token?: string, values: Record<string, unknown> = { name: 'x' }) =>
   service.savePartial(form.slug, values, metadata, token);
+const load = (token: string) => service.getPartial(form.slug, token);
 
 const assertAbout = (iso: string, expectedMs: number) => {
   assert.ok(Math.abs(new Date(iso).getTime() - expectedMs) < 60_000, `${iso} not near expected`);
 };
-
 const assertExpired = (promise: Promise<unknown>) =>
   assert.rejects(promise, (error: any) => {
     assert.equal(error.status, 410);
@@ -186,176 +172,159 @@ void (async () => {
       /"saveResumeExpiryDays" must be a whole number of days from 1 to 3650/
     );
   }
-  // A string (e.g. from an env var) is named as a string so the error is clear.
   assert.throws(
     () => config.validator({ saveResumeExpiryDays: '30' as unknown as number }),
     /from 1 to 3650 \(got "30"\)/
   );
 
-  // A new draft gets a timestamped token and an expiry from the stored row time.
-  const storedAt = Date.now() - 5_000;
-  createdUpdatedAt = new Date(storedAt).toISOString();
+  // A new draft gets a timestamped token and a fixed expiresAt, stored on the row.
   const fresh = await save();
   assert.match(fresh.resumeToken, /^[0-9a-z]+\.[0-9a-f]{64}$/);
-  assert.equal(fresh.expiresAt, new Date(storedAt + EXPIRY_DAYS * DAY_MS).toISOString());
-  createdUpdatedAt = undefined;
+  assert.equal(created[0].expiresAt.toISOString(), fresh.expiresAt);
+  assertAbout(fresh.expiresAt, Date.now() + EXPIRY_DAYS * DAY_MS);
 
-  // A live token: the conditional claim matches, then the values are written
-  // through the Document Service; expiresAt comes from the stored updatedAt.
-  const resumed = await save('live-token', { name: 'Ada L.' });
-  assert.equal(resumed.resumeToken, 'live-token');
-  assert.deepEqual(claims, [1]);
-  assert.deepEqual(updates, ['doc-1']);
-  assert.equal(
-    resumed.expiresAt,
-    new Date(new Date(draft(1)!.updatedAt).getTime() + EXPIRY_DAYS * DAY_MS).toISOString()
-  );
+  // A live token: the values are written, the token is kept, and the expiry
+  // never moves, however often the draft is saved.
+  const liveId = addDraft('live-token', at(5));
+  const liveExpiry = draft(liveId).expiresAt;
+  for (const name of ['one', 'two', 'three']) {
+    const r = await save('live-token', { name });
+    assert.equal(r.resumeToken, 'live-token');
+    assert.equal(r.expiresAt, liveExpiry);
+  }
+  assert.deepEqual(draft(liveId).data, { name: 'three' });
+  assert.equal(draft(liveId).expiresAt, liveExpiry);
 
-  // An expired token is never extended: a new draft + token is issued.
-  let createdBefore = created.length;
+  // An expired token is never written: a new draft + token, the old draft untouched.
+  const expiredId = addDraft('expired-token', at(-1));
+  const before = created.length;
   const replaced = await save('expired-token');
   assert.notEqual(replaced.resumeToken, 'expired-token');
-  assert.equal(created.length, createdBefore + 1);
-  assert.ok(draft(2)!.updatedAt < daysAgo(EXPIRY_DAYS), 'expired draft must not be extended');
+  assert.equal(created.length, before + 1);
+  assert.deepEqual(draft(expiredId).data, { name: `draft ${expiredId}` });
 
-  // Race: the draft expires between the lookup and the claim. The claim matches
-  // nothing, nothing is extended, and the save gets a new draft (no error).
-  addDraft(3, 'crossing-token', daysAgo(EXPIRY_DAYS - 0.5));
-  beforeClaim = () => {
-    draft(3)!.updatedAt = daysAgo(EXPIRY_DAYS + 0.01);
+  // The write waits (e.g. on a row lock) and lands after expiry: it is not
+  // trusted; the save gets a new draft and token.
+  const slowId = addDraft('slow-token', new Date(Date.now() + 30_000).toISOString());
+  const slowExpiry = draft(slowId).expiresAt;
+  beforeWrite = () => {
+    beforeWrite = null;
+    clockOffset += 60_000;
   };
-  createdBefore = created.length;
-  const crossed = await save('crossing-token');
-  beforeClaim = null;
-  assert.notEqual(crossed.resumeToken, 'crossing-token');
-  assert.equal(created.length, createdBefore + 1);
-  assert.ok(draft(3)!.updatedAt < daysAgo(EXPIRY_DAYS), 'expired draft must not be extended');
-
-  // Race: the cleanup deletes the draft between the lookup and the claim.
-  addDraft(4, 'racing-token', daysAgo(EXPIRY_DAYS - 0.5));
-  beforeClaim = () => remove(4);
-  const raced = await save('racing-token');
-  beforeClaim = null;
-  assert.notEqual(raced.resumeToken, 'racing-token');
-
-  // Race: the draft vanishes after the claim (e.g. an admin deletes it) and the
-  // Document Service update returns null. The save still succeeds with a new draft.
-  addDraft(5, 'vanishing-token', daysAgo(1));
-  beforeDocumentUpdate = () => remove(5);
-  createdBefore = created.length;
-  const vanished = await save('vanishing-token');
-  beforeDocumentUpdate = null;
-  assert.notEqual(vanished.resumeToken, 'vanishing-token');
-  assert.equal(created.length, createdBefore + 1);
-
-  // Contention: the claim was decided while the draft had life left, then waited
-  // (row lock) past its expiry. A GET in that window answers 410 and marks the
-  // draft, so the claim matches nothing and the token never answers 200 again.
-  const MARGIN = 60_000;
-  const nearExpiry = () =>
-    new Date(Date.now() - EXPIRY_DAYS * DAY_MS + MARGIN + 5_000).toISOString();
-  addDraft(6, 'contended-token', nearExpiry());
-  beforeClaim = async () => {
-    beforeClaim = null;
-    clockOffset += 2 * MARGIN;
-    await assertExpired(service.getPartial(form.slug, 'contended-token'));
-  };
-  const contended = await save('contended-token');
-  assert.notEqual(contended.resumeToken, 'contended-token');
-  await assertExpired(service.getPartial(form.slug, 'contended-token'));
-  assert.equal(draft(6)!.updatedAt, new Date(0).toISOString());
+  const slow = await save('slow-token');
+  assert.notEqual(slow.resumeToken, 'slow-token');
+  assert.equal(draft(slowId).expiresAt, slowExpiry, 'a late write never moves the expiry');
+  await assertExpired(load('slow-token'));
   clockOffset = 0;
 
-  // Contention with no GET in the window: the claim lands after expiry, the
-  // re-check sees it took >= the margin, re-expires the draft and issues a new
-  // token. The old token answers 410, never 200.
-  addDraft(7, 'stalled-token', nearExpiry());
-  beforeClaim = () => {
-    beforeClaim = null;
-    clockOffset += 2 * MARGIN;
+  // The draft is deleted before the write (cleanup, admin): a new draft and token.
+  const goneId = addDraft('gone-token', at(1));
+  beforeWrite = () => {
+    beforeWrite = null;
+    remove(goneId);
   };
-  const stalled = await save('stalled-token');
-  assert.notEqual(stalled.resumeToken, 'stalled-token');
-  assert.equal(draft(7)!.updatedAt, new Date(0).toISOString());
-  await assertExpired(service.getPartial(form.slug, 'stalled-token'));
-  clockOffset = 0;
+  assert.notEqual((await save('gone-token')).resumeToken, 'gone-token');
 
-  // The GET's expired mark loses to a concurrent save that just extended the
-  // draft: no 410 is given; the GET answers from the extended row (200).
-  addDraft(8, 'revived-by-save-token', daysAgo(EXPIRY_DAYS + 0.1));
-  draft(8)!.data = { name: 'Still here' };
-  beforeMark = () => {
-    beforeMark = null;
-    draft(8)!.updatedAt = new Date(Date.now()).toISOString();
-  };
-  assert.deepEqual((await service.getPartial(form.slug, 'revived-by-save-token'))?.data, {
-    name: 'Still here',
-  });
-
-  // The claim itself fails (e.g. a MySQL lock wait timeout): the save does not
-  // fail (no 500); it saves into a new draft and the old one is untouched.
-  addDraft(11, 'lock-timeout-token', daysAgo(1));
-  const beforeTimeout = draft(11)!.updatedAt;
-  beforeClaim = () => {
-    beforeClaim = null;
+  // The write throws (e.g. a MySQL lock wait timeout): no 500; a new draft and
+  // token, and the old draft is untouched.
+  const lockedId = addDraft('locked-token', at(1));
+  beforeWrite = () => {
+    beforeWrite = null;
     throw new Error('Lock wait timeout exceeded; try restarting transaction');
   };
-  const timedOut = await save('lock-timeout-token');
-  assert.notEqual(timedOut.resumeToken, 'lock-timeout-token');
-  assert.equal(draft(11)!.updatedAt, beforeTimeout);
-  assert.match(warnings.join('\n'), /claim failed, starting a new draft: .*Lock wait timeout/);
+  assert.notEqual((await save('locked-token')).resumeToken, 'locked-token');
+  assert.deepEqual(draft(lockedId).data, { name: `draft ${lockedId}` });
+  assert.match(warnings.join('\n'), /write failed, starting a new draft: .*Lock wait timeout/);
 
-  // The mark loses to a stalled claim that then re-expires the draft before the
-  // GET re-reads it: the GET answers 410 (the row is marked), not 200.
-  addDraft(10, 'reexpired-token', daysAgo(EXPIRY_DAYS + 0.1));
-  beforeMark = () => {
-    beforeMark = null;
-    draft(10)!.updatedAt = new Date(Date.now()).toISOString();
-  };
-  beforeReRead = () => {
-    beforeReRead = null;
-    draft(10)!.updatedAt = new Date(0).toISOString();
-  };
-  await assertExpired(service.getPartial(form.slug, 'reexpired-token'));
+  // Competing resaves near expiry (the review's scenario): neither can extend
+  // the draft, so once it expires it stays expired, and later saves get new tokens.
+  const raceId = addDraft('race-token', new Date(Date.now() + 20_000).toISOString());
+  const [a, b] = await Promise.all([
+    save('race-token', { name: 'A' }),
+    save('race-token', { name: 'B' }),
+  ]);
+  assert.equal(a.resumeToken, 'race-token');
+  assert.equal(b.resumeToken, 'race-token');
+  assert.equal(a.expiresAt, draft(raceId).expiresAt);
+  clockOffset += 30_000;
+  await assertExpired(load('race-token'));
+  assert.notEqual((await save('race-token')).resumeToken, 'race-token');
+  await assertExpired(load('race-token'));
+  clockOffset = 0;
 
-  // Only the live draft was ever written through the Document Service.
-  assert.deepEqual(updates, ['doc-1']);
-
-  // Loading: live works, unknown is null, expired is a typed 410.
-  assert.deepEqual((await service.getPartial(form.slug, 'live-token'))?.data, { name: 'Ada L.' });
-  assert.equal(await service.getPartial(form.slug, 'nope'), null);
-  await assertExpired(service.getPartial(form.slug, 'expired-token'));
+  // Loading: live works, unknown is null, expired is a typed 410 every time.
+  assert.deepEqual((await load('live-token'))?.data, { name: 'three' });
+  assert.equal(await load('nope'), null);
+  await assertExpired(load('expired-token'));
+  await assertExpired(load('expired-token'));
 
   // Purged tokens: the 410 depends only on the token's issue time and the fixed
   // 1-day minimum expiry, so changing the config never flips it to 404.
   for (const days of [1, EXPIRY_DAYS, 30, 3650]) {
     configuredDays = days;
-    await assertExpired(service.getPartial(form.slug, tokenIssued(5)));
-    await assertExpired(service.getPartial(form.slug, tokenIssued(1.01)));
-    assert.equal(await service.getPartial(form.slug, tokenIssued(0.5)), null);
-    assert.equal(await service.getPartial(form.slug, HEX64), null);
+    await assertExpired(load(tokenIssued(5)));
+    await assertExpired(load(tokenIssued(1.01)));
+    assert.equal(await load(tokenIssued(0.5)), null);
+    assert.equal(await load(HEX64), null);
   }
   configuredDays = EXPIRY_DAYS;
 
-  // Without plugin config the 30-day default applies: an 11-day-old draft is
-  // live. A token that already answered 410 stays 410 even with a longer expiry.
-  configuredDays = undefined;
-  addDraft(9, 'eleven-days-token', daysAgo(EXPIRY_DAYS + 1));
-  assert.ok(await service.getPartial(form.slug, 'eleven-days-token'));
-  await assertExpired(service.getPartial(form.slug, 'expired-token'));
+  // Changing the option only affects new drafts: existing expiry is fixed.
+  configuredDays = 30;
+  assert.equal((await save('live-token')).expiresAt, liveExpiry);
   assertAbout((await save()).expiresAt, Date.now() + 30 * DAY_MS);
   configuredDays = EXPIRY_DAYS;
 
-  // Cleanup is one idempotent set-based delete of expired drafts only.
-  assert.equal(await service.deleteExpiredDrafts(), 3);
-  assert.equal(deleteManyCalls.length, 1);
-  const { where } = deleteManyCalls[0];
-  assert.equal(where.status, 'draft');
-  assertAbout(where.updatedAt.$lt.toISOString(), Date.now() - EXPIRY_DAYS * DAY_MS);
+  // Legacy drafts (saved by an older version, no expiresAt) get updatedAt + the
+  // window once, when first touched, and are then checked like any other.
+  const legacyLiveId = addDraft('legacy-live', null, at(-5));
+  assert.ok(await load('legacy-live'));
+  assert.equal(
+    draft(legacyLiveId).expiresAt,
+    new Date(new Date(draft(legacyLiveId).updatedAt).getTime() + EXPIRY_DAYS * DAY_MS).toISOString()
+  );
+  const legacyOldId = addDraft('legacy-old', null, at(-40));
+  await assertExpired(load('legacy-old'));
+  assert.ok(draft(legacyOldId).expiresAt);
+  // Another request stored the legacy expiry first: that value wins.
+  const legacyRaceId = addDraft('legacy-race', null, at(-5));
+  const firstValue = at(-1);
+  beforeWrite = () => {
+    beforeWrite = null;
+    draft(legacyRaceId).expiresAt = firstValue;
+  };
+  await assertExpired(load('legacy-race'));
+  assert.equal(draft(legacyRaceId).expiresAt, firstValue);
+  // The legacy expiry write fails: the request still answers (no 500).
+  addDraft('legacy-locked', null, at(-5));
+  beforeWrite = () => {
+    beforeWrite = null;
+    throw new Error('Lock wait timeout exceeded');
+  };
+  assert.ok(await load('legacy-locked'));
+
+  // Cleanup: legacy drafts get their expiry first, then every draft whose
+  // expiresAt has passed is deleted; live drafts and submissions stay.
+  addDraft('legacy-cleanup-old', null, at(-40));
+  const legacyCleanupLive = addDraft('legacy-cleanup-live', null, at(-2));
+  drafts.push({ ...draft(addDraft('submitted', at(-100))), status: 'new', id: 999 });
+  const deleted = await service.deleteExpiredDrafts();
+  assert.ok(deleted >= 3, `deleted ${deleted}`);
+  assert.ok(drafts.every((d) => d.status !== 'draft' || new Date(d.expiresAt!) >= new Date()));
+  assert.ok(draft(legacyCleanupLive).expiresAt);
+  assert.ok(
+    drafts.some((d) => d.id === 999),
+    'a non-draft submission is never deleted'
+  );
+  assert.ok(
+    drafts.some((d) => d.id === liveId),
+    'live drafts stay'
+  );
 
   // The public API maps both expired cases to HTTP 410 with a clear message.
   const controller = publicController({ strapi }) as any;
-  for (const resumeToken of ['expired-token', tokenIssued(5)]) {
+  addDraft('controller-expired', at(-1));
+  for (const resumeToken of ['controller-expired', tokenIssued(5)]) {
     const ctx: any = {
       params: { slug: form.slug, resumeToken },
       status: 200,
@@ -367,7 +336,7 @@ void (async () => {
     assert.match(body.error.message, /expired/);
   }
 
-  console.log('All assertions passed: save & resume tokens expire.');
+  console.log('All assertions passed: save & resume links expire at a fixed time.');
 })().catch((error) => {
   console.error(error);
   process.exit(1);
