@@ -17,7 +17,7 @@ import {
 } from '@strapi/design-system';
 
 import type { FormField } from '../../utils/api';
-import { ratingScale } from '../../utils/rating-scale';
+import { ratingSteps } from '../../utils/rating-scale';
 
 /**
  * Props for {@link FieldPreview}. Exported because the component is consumed by
@@ -272,20 +272,30 @@ export const FieldPreview = ({ field }: FieldPreviewProps) => {
 
   if (field.type === 'rating') {
     // Same scale as the server: 1–10 by default, NPS preset 0–10.
-    const { min: low, max: high } = ratingScale(field.validation);
+    const steps = ratingSteps(field.validation);
     return (
       <Field.Root name={field.name} hint={field.description || undefined}>
         <PreviewLabel field={field} />
         <Flex direction="column" alignItems="flex-start" gap={1} paddingTop={1}>
-          <Flex gap={1}>
-            {[0, 1, 2, 3, 4].map((i) => (
-              <Box key={i}>
-                <Typography textColor="neutral300">★</Typography>
+          <Flex gap={1} wrap="wrap">
+            {steps.map((score) => (
+              <Box
+                key={score}
+                hasRadius
+                borderColor="neutral200"
+                borderStyle="solid"
+                borderWidth="1px"
+                paddingLeft={2}
+                paddingRight={2}
+              >
+                <Typography variant="pi" textColor="neutral600">
+                  {score}
+                </Typography>
               </Box>
             ))}
           </Flex>
           <Typography variant="pi" textColor="neutral500">
-            {low}–{high} scale
+            {steps.length ? `${steps[0]}–${steps[steps.length - 1]} scale` : 'Empty scale'}
           </Typography>
         </Flex>
         {field.description ? <Field.Hint /> : null}

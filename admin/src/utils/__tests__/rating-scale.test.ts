@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import * as server from '../../../../server/src/utils/validation-rules';
-import { parseRatingNumber, presetValidation, ratingScale } from '../rating-scale';
+import { parseRatingNumber, presetValidation, ratingScale, ratingSteps } from '../rating-scale';
 
 // The admin copy must parse values and compute scales exactly like the server.
 const values: unknown[] = [
@@ -44,6 +44,18 @@ const ruleSets: unknown[] = [
     { type: 'max', value: '3' },
   ],
   [{ type: 'max', value: 5 }],
+  [
+    { type: 'max', value: 10 },
+    { type: 'max', value: 5 },
+  ],
+  [
+    { type: 'min', value: 0 },
+    { type: 'min', value: 3 },
+  ],
+  [{ type: 'max', value: 5.5 }],
+  [{ type: 'max', value: '5.5' }],
+  [{ type: 'min', value: 1.5 }],
+  [{ type: 'min', value: true }],
 ];
 for (const rules of ruleSets) {
   assert.deepEqual(ratingScale(rules), server.ratingScale(rules), JSON.stringify(rules));
@@ -59,6 +71,21 @@ assert.equal(
     { type: 'rating', name: 'nps', validation: presetValidation('rating', 'nps') },
   ]),
   null
+);
+
+// The builder preview shows every score of the scale: 0–10 for the NPS preset.
+assert.deepEqual(
+  ratingSteps(presetValidation('rating', 'nps')),
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+);
+assert.deepEqual(ratingSteps([]), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+assert.deepEqual(ratingSteps([{ type: 'max', value: 5.5 }]), [1, 2, 3, 4, 5]);
+assert.deepEqual(
+  ratingSteps([
+    { type: 'min', value: 7 },
+    { type: 'max', value: 3 },
+  ]),
+  []
 );
 
 console.log('admin rating-scale tests passed');

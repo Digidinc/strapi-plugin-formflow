@@ -371,6 +371,169 @@ const run = async () => {
   assert.equal(json.submissions[0].data.score, 0);
   assert.equal(json.submissions[1].data.score, null);
 
+  // ===== Final review round =====
+
+  // --- (1) visibility and validation agree on '00' (and other aliases) ---
+  const requiredWhy = {
+    id: 'f-why',
+    type: 'textarea',
+    name: 'why',
+    label: 'Why?',
+    required: true,
+    conditional: { field: 'score', operator: 'equals' as const, value: '0' },
+  };
+  const requiredFile = {
+    id: 'f-proof',
+    type: 'file',
+    name: 'proof',
+    label: 'Proof',
+    required: true,
+    conditional: { field: 'score', operator: 'equals' as const, value: '0' },
+  };
+  const npsWithFollowUps = [{ id: 'f-score', ...nps() }, requiredWhy, requiredFile];
+  for (const alias of ['00', ' 0', '+0', 0]) {
+    const data = { score: alias };
+    const { visible } = partitionFieldsByVisibility(npsWithFollowUps, data);
+    assert.deepEqual(
+      visible.map((f) => f.name),
+      ['score', 'why', 'proof']
+    );
+    // Both the submit path (visible subset + full form) and a whole-form call
+    // enforce the visible required follow-ups.
+    assert.deepEqual(validation.validate(visible, data, npsWithFollowUps).errors.why, [
+      'Why? is required',
+    ]);
+    assert.deepEqual(validation.validate(npsWithFollowUps, data).errors.why, ['Why? is required']);
+    assert.deepEqual(validation.validateFiles(visible, {}, data, npsWithFollowUps).errors.proof, [
+      'Proof is required',
+    ]);
+    assert.deepEqual(validation.validateFiles(npsWithFollowUps, {}, data).errors.proof, [
+      'Proof is required',
+    ]);
+    // Step validation of the follow-up alone (source on an earlier step).
+    assert.deepEqual(validation.validateSubset(npsWithFollowUps, ['f-why'], data).errors.why, [
+      'Why? is required',
+    ]);
+  }
+  // A hidden follow-up is never validated, whichever entry point is used.
+  for (const data of [{ score: '5' }, { score: '' }, { score: false }]) {
+    assert.equal(validation.validate(npsWithFollowUps, data).errors.why, undefined);
+    assert.equal(validation.validateFiles(npsWithFollowUps, {}, data).errors.proof, undefined);
+    assert.equal(
+      validation.validateSubset(npsWithFollowUps, ['f-why'], data).errors.why,
+      undefined
+    );
+  }
+
+  // --- (2) every min/max rule applies; strictest wins; decimals never widen ---
+  const twoMax = rating({
+    validation: [
+      { type: 'max', value: 10 },
+      { type: 'max', value: 5 },
+    ],
+  });
+  assert.deepEqual(errorsFor(twoMax, 6), ['Rating must be a whole number between 1 and 5']);
+  assert.deepEqual(errorsFor(twoMax, 5), []);
+  const twoMin = rating({
+    validation: [
+      { type: 'min', value: 0 },
+      { type: 'min', value: 3 },
+    ],
+  });
+  assert.deepEqual(errorsFor(twoMin, 2), ['Rating must be a whole number between 3 and 10']);
+  const decimalMax = rating({ validation: [{ type: 'max', value: 5.5 }] });
+  assert.deepEqual(errorsFor(decimalMax, 6), ['Rating must be a whole number between 1 and 5']);
+  assert.deepEqual(errorsFor(decimalMax, 5), []);
+  assert.deepEqual(ratingScale([{ type: 'max', value: '5.5' }]), { min: 1, max: 5 });
+  const decimalMin = rating({ validation: [{ type: 'min', value: 1.5 }] });
+  assert.deepEqual(errorsFor(decimalMin, 1), ['Rating must be a whole number between 2 and 10']);
+  assert.deepEqual(errorsFor(decimalMin, 2), []);
+  assert.deepEqual(ratingScale([{ type: 'min', value: 0.5 }]), { min: 1, max: 10 });
+
+  // Create rejects decimal bounds and empty ranges across all rules.
+  assert.match(
+    ratingScaleConfigError([rating({ validation: [{ type: 'max', value: 5.5 }] })]) ?? '',
+    /maximum value must be a whole number/
+  );
+  assert.match(
+    ratingScaleConfigError([
+      rating({
+        validation: [
+          { type: 'min', value: 3 },
+          { type: 'max', value: 8 },
+          { type: 'max', value: 2 },
+        ],
+      }),
+    ]) ?? '',
+    /empty scale: minimum 3 is greater than maximum 2/
+  );
+  // Update: an unchanged legacy decimal bound stays saveable; a changed one is checked.
+  const legacy = { id: 'r1', ...rating({ validation: [{ type: 'max', value: 5.5 }] }) };
+  assert.equal(ratingScaleConfigError([legacy], [legacy]), null);
+  assert.equal(
+    ratingScaleConfigError([{ ...legacy, label: 'Renamed' }], [legacy]),
+    null,
+    'other edits to the field are fine'
+  );
+  assert.match(
+    ratingScaleConfigError([{ ...legacy, validation: [{ type: 'max', value: 6.5 }] }], [legacy]) ??
+      '',
+    /whole number/
+  );
+  assert.match(
+    ratingScaleConfigError([{ ...legacy, id: 'new-field' }], [legacy]) ?? '',
+    /whole number/,
+    'a new field is checked'
+  );
+  const legacyCtx = ctx({ fields: [legacy] }, { id: 'f1' });
+  const legacyStrapi: any = {
+    plugin: () => ({
+      service: () => ({
+        findOne: async () => ({ documentId: 'f1', fields: [legacy] }),
+        update: async () => ({ documentId: 'f1' }),
+        can: () => true,
+      }),
+    }),
+    log: { error() {} },
+  };
+  const legacyResult: any = await formController({ strapi: legacyStrapi }).update(legacyCtx as any);
+  assert.equal(legacyCtx.status, 200);
+  assert.deepEqual(legacyResult.data, { documentId: 'f1' });
+
+  // --- (3) custom min/max messages are kept ---
+  const custom = rating({
+    validation: [
+      { type: 'min', value: 0, message: '' },
+      { type: 'max', value: 5, message: 'Pick 5 or less' },
+      { type: 'min', value: 2, message: 'Pick at least 2' },
+    ],
+  });
+  assert.deepEqual(errorsFor(custom, 7), ['Pick 5 or less']);
+  assert.deepEqual(errorsFor(custom, 1), ['Pick at least 2']);
+  assert.deepEqual(errorsFor(custom, 3), []);
+  // Values that are not whole numbers, or that only break the 0–10 limits,
+  // get the scale message.
+  assert.deepEqual(errorsFor(custom, 'abc'), ['Rating must be a whole number between 2 and 5']);
+  assert.deepEqual(
+    errorsFor(rating({ validation: [{ type: 'max', value: 20, message: 'Too high' }] }), 11),
+    ['Rating must be a whole number between 1 and 10']
+  );
+  // Number fields keep their own custom messages too.
+  assert.deepEqual(
+    validation.validate(
+      [
+        {
+          type: 'number',
+          name: 'n',
+          label: 'N',
+          validation: [{ type: 'max', value: 3, message: 'Max 3' }],
+        },
+      ],
+      { n: 4 }
+    ).errors.n,
+    ['Max 3']
+  );
+
   console.log('rating-scale tests passed');
 };
 

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 /**
  * Shared validation-rule catalog and helpers.
  *
@@ -258,39 +260,102 @@ const isRuleRecord = (rule: unknown): rule is { type?: unknown; value?: unknown 
 export const validationRuleList = <T>(rules: unknown): T[] =>
   (Array.isArray(rules) ? rules.filter(isRuleRecord) : []) as T[];
 
-const ratingBound = (rules: unknown, type: 'min' | 'max'): unknown =>
-  validationRuleList<{ type?: unknown; value?: unknown }>(rules).find((rule) => rule.type === type)
-    ?.value;
+type RatingRule = { type?: unknown; value?: unknown; message?: unknown };
+
+/**
+ * Parse a stored rating min/max bound. Accepts a finite number or a numeric
+ * string, including decimals kept by older forms (e.g. `5.5`); anything else
+ * (blank, booleans, arrays) is `null` and ignored.
+ */
+const parseRatingBound = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return null;
+};
+
+const ratingBoundRules = (rules: unknown, type: 'min' | 'max') =>
+  validationRuleList<RatingRule>(rules).filter(
+    (rule) => rule.type === type && parseRatingBound(rule.value) !== null
+  );
 
 /**
  * Effective scale of a rating field. Without rules it is 1–10 (unchanged for
- * existing forms). A `min` rule of 0 (or lower) opens it to 0 (NPS); min/max
- * rules narrow it, always clamped to 0–10. Unparseable bounds are ignored.
- * `min > max` means an empty scale (rejected when the form is saved).
+ * existing forms). A `min` rule of 0 (or lower) opens it to 0 (NPS). Every
+ * min/max rule applies and the strictest wins, always clamped to 0–10. A
+ * decimal bound from an older form is rounded inwards (max 5.5 allows up to 5),
+ * so it is never widened. `min > max` means an empty scale.
  */
 export const ratingScale = (rules: unknown): { min: number; max: number } => {
-  const min = parseRatingNumber(ratingBound(rules, 'min'));
-  const max = parseRatingNumber(ratingBound(rules, 'max'));
+  const mins = ratingBoundRules(rules, 'min').map((rule) =>
+    Math.ceil(parseRatingBound(rule.value) as number)
+  );
+  const maxes = ratingBoundRules(rules, 'max').map((rule) =>
+    Math.floor(parseRatingBound(rule.value) as number)
+  );
   return {
-    min: min === null ? DEFAULT_RATING_SCALE.min : Math.max(RATING_SCALE_LIMITS.min, min),
-    max: max === null ? DEFAULT_RATING_SCALE.max : Math.min(RATING_SCALE_LIMITS.max, max),
+    min: mins.length ? Math.max(RATING_SCALE_LIMITS.min, ...mins) : DEFAULT_RATING_SCALE.min,
+    max: maxes.length ? Math.min(RATING_SCALE_LIMITS.max, ...maxes) : DEFAULT_RATING_SCALE.max,
   };
 };
 
 /**
- * Save-time check of every rating field's scale. Returns an error message for
- * the first rating field with a non-whole-number bound or an empty scale
- * (`min > max`), otherwise `null`. A blank bound is allowed (it is ignored).
+ * Error for a non-empty rating value, or `null` when it is a whole number on
+ * the field's scale. An out-of-scale answer gets the custom message of the
+ * first min/max rule it breaks, falling back to the scale message.
  */
-export const ratingScaleConfigError = (fields: unknown): string | null => {
+export const ratingValueError = (value: unknown, rules: unknown): string | null => {
+  const scale = ratingScale(rules);
+  const n = parseRatingNumber(value);
+  if (n !== null && n >= scale.min && n <= scale.max) return null;
+  if (n !== null) {
+    const broken = validationRuleList<RatingRule>(rules).find((rule) => {
+      const bound = parseRatingBound(rule.value);
+      if (bound === null || typeof rule.message !== 'string' || rule.message === '') return false;
+      return (rule.type === 'min' && n < bound) || (rule.type === 'max' && n > bound);
+    });
+    if (broken) return broken.message as string;
+  }
+  return `Rating must be a whole number between ${scale.min} and ${scale.max}`;
+};
+
+/**
+ * Save-time check of rating scales. Returns an error for the first rating
+ * field with a min/max rule that is not a whole number, or with an empty scale
+ * (`min > max`); a blank bound is allowed. When `previousFields` is given
+ * (updates), a field whose rules are unchanged from the stored form is not
+ * re-checked, so older forms with a decimal bound stay saveable.
+ */
+export const ratingScaleConfigError = (
+  fields: unknown,
+  previousFields: unknown = []
+): string | null => {
+  const previousById = new Map<unknown, unknown>();
+  for (const field of Array.isArray(previousFields) ? previousFields : []) {
+    if (isRuleRecord(field)) previousById.set((field as { id?: unknown }).id, field);
+  }
   for (const field of Array.isArray(fields) ? fields : []) {
     if (!isRuleRecord(field) || field.type !== 'rating') continue;
-    const { name, validation } = field as { name?: unknown; validation?: unknown };
+    const { id, name, validation } = field as {
+      id?: unknown;
+      name?: unknown;
+      validation?: unknown;
+    };
+    const previous = id === undefined ? undefined : previousById.get(id);
+    if (
+      isRuleRecord(previous) &&
+      previous.type === 'rating' &&
+      isDeepStrictEqual((previous as { validation?: unknown }).validation, validation)
+    ) {
+      continue;
+    }
     const label = typeof name === 'string' ? name : '';
-    for (const type of ['min', 'max'] as const) {
-      const raw = ratingBound(validation, type);
+    for (const rule of validationRuleList<RatingRule>(validation)) {
+      if (rule.type !== 'min' && rule.type !== 'max') continue;
+      const raw = rule.value;
       if (raw !== undefined && raw !== null && raw !== '' && parseRatingNumber(raw) === null) {
-        return `Rating field "${label}": the ${type === 'min' ? 'minimum' : 'maximum'} value must be a whole number.`;
+        return `Rating field "${label}": the ${rule.type === 'min' ? 'minimum' : 'maximum'} value must be a whole number.`;
       }
     }
     const scale = ratingScale(validation);
@@ -456,4 +521,27 @@ export const partitionFieldsByVisibility = <
   }
 
   return { visible, hidden };
+};
+
+/**
+ * Visibility predicate for validators. It answers exactly like
+ * {@link partitionFieldsByVisibility} over `allFields` (same graph, same
+ * rating-aware comparison), so a field validation skips is a field the
+ * submission hides, and vice versa. Only when a field's conditional source is
+ * not in `allFields` at all (an ad-hoc single-field check) does it fall back to
+ * the flat {@link isFieldVisible} rule.
+ */
+export const visibilityChecker = <
+  T extends { name: string; type?: string; conditional?: ConditionalRule },
+>(
+  allFields: T[],
+  data: Record<string, unknown>
+): ((field: T) => boolean) => {
+  const visible = new Set(partitionFieldsByVisibility(allFields, data).visible);
+  const names = new Set(allFields.map((field) => field.name));
+  return (field) =>
+    !field.conditional ||
+    (names.has(field.conditional.field)
+      ? visible.has(field)
+      : isFieldVisible(field.conditional, data));
 };
