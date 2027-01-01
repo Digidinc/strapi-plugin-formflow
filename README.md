@@ -115,7 +115,7 @@ module.exports = () => ({
 });
 ```
 
-Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default. `saveResumeExpiryDays` sets how many days a save-and-resume token keeps working after the draft was last saved (each save restarts the clock); a daily job deletes expired drafts, including after a license lapses.
+Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default. `saveResumeExpiryDays` (a whole number from 1 to 3650, checked at startup) sets how many days a save-and-resume token keeps working after the draft was last saved (each save restarts the clock); a daily job deletes expired drafts, including after a license lapses. Tokens carry their issue time, so a token whose draft was already deleted still answers `410` rather than `404`.
 
 ### Site URL and license activations
 

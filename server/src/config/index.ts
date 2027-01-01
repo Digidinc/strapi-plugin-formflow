@@ -21,6 +21,12 @@
  * working after the draft was last saved. Expired tokens are rejected and a
  * daily cron deletes expired drafts.
  */
+/**
+ * Upper bound for `saveResumeExpiryDays` (10 years). Larger values would push
+ * expiry dates past what `Date` can represent and only fail on the first save.
+ */
+export const MAX_SAVE_RESUME_EXPIRY_DAYS = 3650;
+
 export interface FormFlowConfig {
   recaptcha: {
     enabled: boolean;
@@ -40,7 +46,7 @@ export interface FormFlowConfig {
   dataRetentionDays: number;
   /**
    * Days a save & resume token stays valid after its draft was last saved.
-   * Default `30`. Must be a positive integer.
+   * Default `30`. Must be an integer from 1 to 3650 (checked at startup).
    */
   saveResumeExpiryDays: number;
   license: {
@@ -92,8 +98,15 @@ export default {
 
     if (config.saveResumeExpiryDays !== undefined) {
       const days = config.saveResumeExpiryDays;
-      if (typeof days !== 'number' || !Number.isInteger(days) || days < 1) {
-        throw new Error('[FormFlow] config "saveResumeExpiryDays" must be a positive integer.');
+      if (
+        typeof days !== 'number' ||
+        !Number.isInteger(days) ||
+        days < 1 ||
+        days > MAX_SAVE_RESUME_EXPIRY_DAYS
+      ) {
+        throw new Error(
+          `[FormFlow] config "saveResumeExpiryDays" must be a whole number of days from 1 to ${MAX_SAVE_RESUME_EXPIRY_DAYS} (got ${String(days)}).`
+        );
       }
     }
 

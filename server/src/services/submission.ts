@@ -259,6 +259,28 @@ const resumeExpiryMs = (strapi: Core.Strapi): number => {
 };
 
 /**
+ * Resume tokens are `<issue time in ms, base36>.<64 random hex chars>`. The
+ * issue time lets a token whose draft was already purged still answer "expired"
+ * (410) instead of "unknown" (404). Tokens minted before expiry existed are
+ * plain 64-char hex and fall back to 404 once their draft is gone.
+ */
+const RESUME_TOKEN_PATTERN = /^([0-9a-z]{1,11})\.[0-9a-f]{64}$/;
+
+const createResumeToken = (issuedAt: Date): string =>
+  `${issuedAt.getTime().toString(36)}.${randomBytes(32).toString('hex')}`;
+
+const resumeTokenIssuedAt = (token: string): number | null => {
+  const match = RESUME_TOKEN_PATTERN.exec(token);
+  return match ? parseInt(match[1], 36) : null;
+};
+
+const resumeTokenExpiredError = () => ({
+  status: 410,
+  name: 'ResumeTokenExpiredError',
+  message: 'This saved progress has expired. Please start the form again.',
+});
+
+/**
  * Submission service for handling form submissions
  * Coordinates validation, sanitization, storage, and post-submission hooks
  */
@@ -1280,6 +1302,10 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // coerce types) but do NOT validate, upload files, or trigger hooks.
     const sanitizedData = validationService.sanitize(form.fields || [], draftData);
     const expiryMs = resumeExpiryMs(strapi);
+    // One timestamp is both stored as the draft's `updatedAt` and used for the
+    // returned `expiresAt`, so the response matches what getPartial checks.
+    const savedAt = new Date();
+    const cutoff = new Date(savedAt.getTime() - expiryMs);
 
     // Resume an existing draft when a token is replayed, otherwise create a new one.
     if (resumeToken) {
@@ -1292,35 +1318,42 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         filters: {
           status: 'draft',
           form: { documentId: form.documentId },
-          updatedAt: { $gt: new Date(Date.now() - expiryMs).toISOString() },
+          updatedAt: { $gt: cutoff.toISOString() },
         },
-      })) as unknown as Array<{ documentId: string; metadata?: Record<string, unknown> }>;
+      })) as unknown as Array<{ id: number; metadata?: Record<string, unknown> }>;
 
       const existing = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
 
       if (existing) {
-        await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).update({
-          documentId: existing.documentId,
+        // Conditional single-row UPDATE: it only matches while the draft is still
+        // live, so it cannot race the cleanup cron's DELETE. Either the update
+        // wins (and the fresh `updatedAt` keeps the row out of the DELETE) or
+        // the delete wins, nothing matches, and we fall through to a new draft.
+        const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
+          where: { id: existing.id, status: 'draft', updatedAt: { $gt: cutoff } },
           data: {
             data: sanitizedData,
             metadata: {
               ...(existing.metadata || {}),
               resumeToken,
-              updatedAt: new Date().toISOString(),
+              updatedAt: savedAt.toISOString(),
             },
-          } as Record<string, unknown>,
+            updatedAt: savedAt,
+          },
         });
 
-        return {
-          resumeToken,
-          expiresAt: new Date(Date.now() + expiryMs).toISOString(),
-        };
+        if (count > 0) {
+          return {
+            resumeToken,
+            expiresAt: new Date(savedAt.getTime() + expiryMs).toISOString(),
+          };
+        }
       }
     }
 
-    const newToken = randomBytes(32).toString('hex');
+    const newToken = createResumeToken(savedAt);
 
-    await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).create({
+    const created = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).create({
       data: {
         form: form.documentId,
         data: sanitizedData,
@@ -1331,11 +1364,16 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         },
         status: 'draft' as SubmissionStatus,
       },
-    });
+    })) as { updatedAt?: string | Date } | null;
+
+    // The row's own timestamp is what getPartial checks. `savedAt` precedes it,
+    // so falling back to it (missing/unparseable value) can only understate.
+    const rowTime = new Date(created?.updatedAt ?? savedAt).getTime();
+    const storedAt = Number.isNaN(rowTime) ? savedAt.getTime() : rowTime;
 
     return {
       resumeToken: newToken,
-      expiresAt: new Date(Date.now() + expiryMs).toISOString(),
+      expiresAt: new Date(storedAt + expiryMs).toISOString(),
     };
   },
 
@@ -1384,19 +1422,25 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     }>;
 
     const record = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
+    const expiryMs = resumeExpiryMs(strapi);
+    const now = Date.now();
 
     if (!record) {
+      // Cleanup only purges a draft once its last save is past expiry, and the
+      // last save is never earlier than the token's issue time. So a missing
+      // draft whose token was issued longer ago than the expiry window is
+      // expired (if it ever existed). A forged token only gets 410 over 404.
+      const issuedAt = resumeTokenIssuedAt(resumeToken);
+      if (issuedAt !== null && issuedAt + expiryMs <= now) {
+        throw resumeTokenExpiredError();
+      }
       return null;
     }
 
     // Enforced here, not only by the cleanup cron, so a token stops working the
     // moment it expires. Found-but-expired is a 410 so clients can tell it apart.
-    if (new Date(record.updatedAt ?? 0).getTime() + resumeExpiryMs(strapi) <= Date.now()) {
-      throw {
-        status: 410,
-        name: 'ResumeTokenExpiredError',
-        message: 'This saved progress has expired. Please start the form again.',
-      };
+    if (new Date(record.updatedAt ?? 0).getTime() + expiryMs <= now) {
+      throw resumeTokenExpiredError();
     }
 
     return { data: record.data, metadata: record.metadata };
