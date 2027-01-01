@@ -263,14 +263,16 @@ export const validationRuleList = <T>(rules: unknown): T[] =>
 type RatingRule = { type?: unknown; value?: unknown; message?: unknown };
 
 /**
- * Parse a stored rating min/max bound. Accepts a finite number or a numeric
- * string, including decimals kept by older forms (e.g. `5.5`); anything else
- * (blank, booleans, arrays) is `null` and ignored.
+ * Parse a stored rating min/max bound the way older versions read it
+ * (`Number(value)`), so any numeric string they enforced (`'5'`, `'5.5'`,
+ * `'5e0'`) is still enforced and never widened. Blank strings and non-numbers
+ * (booleans, arrays, objects) are `null` and ignored.
  */
 const parseRatingBound = (value: unknown): number | null => {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(value.trim())) {
-    return Number(value.trim());
+  if (typeof value === 'string' && value.trim() !== '') {
+    const bound = Number(value);
+    return Number.isFinite(bound) ? bound : null;
   }
   return null;
 };
@@ -320,18 +322,47 @@ export const ratingValueError = (value: unknown, rules: unknown): string | null 
   return `Rating must be a whole number between ${scale.min} and ${scale.max}`;
 };
 
+const emptyScaleMessage = (name: unknown, validation: unknown): string | null => {
+  const scale = ratingScale(validation);
+  return scale.min > scale.max
+    ? `Rating field "${typeof name === 'string' ? name : ''}" has an empty scale: minimum ${scale.min} is greater than maximum ${scale.max}.`
+    : null;
+};
+
+const boundKeys = (validation: unknown): string[] =>
+  validationRuleList<RatingRule>(validation)
+    .filter((rule) => rule.type === 'min' || rule.type === 'max')
+    .map((rule) => `${String(rule.type)}:${JSON.stringify(rule.value ?? null)}`)
+    .sort();
+
+/**
+ * Error for the first rating field whose scale is empty (`min > max`), or
+ * `null`. Used when a form is duplicated: stored rules are copied as they are,
+ * but a copy with no valid answer is refused.
+ */
+export const ratingEmptyScaleError = (fields: unknown): string | null => {
+  for (const field of Array.isArray(fields) ? fields : []) {
+    if (!isRuleRecord(field) || field.type !== 'rating') continue;
+    const { name, validation } = field as { name?: unknown; validation?: unknown };
+    const message = emptyScaleMessage(name, validation);
+    if (message) return message;
+  }
+  return null;
+};
+
 /**
  * Save-time check of rating scales. Returns an error for the first rating
- * field with a min/max rule that is not a whole number, or with an empty scale
- * (`min > max`); a blank bound is allowed. When `previousFields` is given
- * (updates), a field whose rules are unchanged from the stored form is not
- * re-checked, so older forms with a decimal bound stay saveable.
+ * field with a min/max bound that is not a whole number, or with an empty
+ * scale (`min > max`); a blank bound is allowed. When `previousFields` is
+ * given (updates), only bound values that are new or changed compared with
+ * the stored field (matched by id) are checked, so older forms keep saving
+ * with a legacy bound such as `5.5` and message-only edits always pass.
  */
 export const ratingScaleConfigError = (
   fields: unknown,
   previousFields: unknown = []
 ): string | null => {
-  const previousById = new Map<unknown, unknown>();
+  const previousById = new Map<unknown, { type?: unknown; validation?: unknown }>();
   for (const field of Array.isArray(previousFields) ? previousFields : []) {
     if (isRuleRecord(field)) previousById.set((field as { id?: unknown }).id, field);
   }
@@ -343,25 +374,19 @@ export const ratingScaleConfigError = (
       validation?: unknown;
     };
     const previous = id === undefined ? undefined : previousById.get(id);
-    if (
-      isRuleRecord(previous) &&
-      previous.type === 'rating' &&
-      isDeepStrictEqual((previous as { validation?: unknown }).validation, validation)
-    ) {
-      continue;
-    }
+    const previousKeys = previous?.type === 'rating' ? boundKeys(previous.validation) : undefined;
     const label = typeof name === 'string' ? name : '';
     for (const rule of validationRuleList<RatingRule>(validation)) {
       if (rule.type !== 'min' && rule.type !== 'max') continue;
+      if (previousKeys?.includes(`${rule.type}:${JSON.stringify(rule.value ?? null)}`)) continue;
       const raw = rule.value;
       if (raw !== undefined && raw !== null && raw !== '' && parseRatingNumber(raw) === null) {
         return `Rating field "${label}": the ${rule.type === 'min' ? 'minimum' : 'maximum'} value must be a whole number.`;
       }
     }
-    const scale = ratingScale(validation);
-    if (scale.min > scale.max) {
-      return `Rating field "${label}" has an empty scale: minimum ${scale.min} is greater than maximum ${scale.max}.`;
-    }
+    if (previousKeys && isDeepStrictEqual(previousKeys, boundKeys(validation))) continue;
+    const message = emptyScaleMessage(name, validation);
+    if (message) return message;
   }
   return null;
 };
@@ -415,8 +440,10 @@ export const evaluateConditional = (
       if (Array.isArray(target)) {
         return target.map((v) => String(v)).includes(needle);
       }
-      if (typeof target === 'string') {
-        return target.includes(needle);
+      // Numbers match like the strings multipart sends, so JSON and
+      // multipart submissions of the same answer agree.
+      if (typeof target === 'string' || typeof target === 'number') {
+        return String(target).includes(needle);
       }
       return false;
     }
@@ -526,22 +553,30 @@ export const partitionFieldsByVisibility = <
 /**
  * Visibility predicate for validators. It answers exactly like
  * {@link partitionFieldsByVisibility} over `allFields` (same graph, same
- * rating-aware comparison), so a field validation skips is a field the
- * submission hides, and vice versa. Only when a field's conditional source is
- * not in `allFields` at all (an ad-hoc single-field check) does it fall back to
- * the flat {@link isFieldVisible} rule.
+ * rating-aware comparison). Fields are matched by stable identity (`id`, then
+ * `name`), not object reference, so callers may pass copies. Only a field that
+ * is not in `allFields`, or whose conditional source is not, falls back to the
+ * flat {@link isFieldVisible} rule.
  */
 export const visibilityChecker = <
-  T extends { name: string; type?: string; conditional?: ConditionalRule },
+  T extends { id?: string; name: string; type?: string; conditional?: ConditionalRule },
 >(
   allFields: T[],
   data: Record<string, unknown>
 ): ((field: T) => boolean) => {
   const visible = new Set(partitionFieldsByVisibility(allFields, data).visible);
-  const names = new Set(allFields.map((field) => field.name));
-  return (field) =>
-    !field.conditional ||
-    (names.has(field.conditional.field)
-      ? visible.has(field)
-      : isFieldVisible(field.conditional, data));
+  const byId = new Map<string, T>();
+  const byName = new Map<string, T>();
+  for (const field of allFields) {
+    if (field.id !== undefined) byId.set(field.id, field);
+    byName.set(field.name, field);
+  }
+  return (field) => {
+    if (!field.conditional) return true;
+    const match =
+      (field.id !== undefined ? byId.get(field.id) : undefined) ?? byName.get(field.name);
+    return match && byName.has(field.conditional.field)
+      ? visible.has(match)
+      : isFieldVisible(field.conditional, data);
+  };
 };

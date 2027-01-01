@@ -56,6 +56,13 @@ const ruleSets: unknown[] = [
   [{ type: 'max', value: '5.5' }],
   [{ type: 'min', value: 1.5 }],
   [{ type: 'min', value: true }],
+  [{ type: 'max', value: '5e0' }],
+  [
+    { type: 'max', value: '5e0' },
+    { type: 'max', value: 8 },
+  ],
+  [{ type: 'max', value: ' 0x5 ' }],
+  [{ type: 'max', value: 'abc' }],
 ];
 for (const rules of ruleSets) {
   assert.deepEqual(ratingScale(rules), server.ratingScale(rules), JSON.stringify(rules));

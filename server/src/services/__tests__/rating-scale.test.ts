@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 
 import formController from '../../controllers/form';
 import {
+  evaluateConditional,
   parseRatingNumber,
   partitionFieldsByVisibility,
+  ratingEmptyScaleError,
   ratingScale,
   ratingScaleConfigError,
 } from '../../utils/validation-rules';
@@ -533,6 +535,152 @@ const run = async () => {
     ).errors.n,
     ['Max 3']
   );
+
+  // ===== Merge-readiness round =====
+
+  // --- (1) legacy numeric-string bounds such as '5e0' are still enforced ---
+  assert.deepEqual(ratingScale([{ type: 'max', value: '5e0' }]), { min: 1, max: 5 });
+  assert.deepEqual(ratingScale([{ type: 'max', value: ' 5 ' }]), { min: 1, max: 5 });
+  assert.deepEqual(
+    ratingScale([
+      { type: 'max', value: '5e0' },
+      { type: 'max', value: 8 },
+      { type: 'min', value: '2e0' },
+    ]),
+    { min: 2, max: 5 },
+    'strictest bound wins'
+  );
+  assert.deepEqual(errorsFor(rating({ validation: [{ type: 'max', value: '5e0' }] }), 6), [
+    'Rating must be a whole number between 1 and 5',
+  ]);
+  assert.deepEqual(ratingScale([{ type: 'max', value: 'abc' }]), { min: 1, max: 10 });
+
+  // --- (2) copied field objects are matched by id or name, not reference ---
+  for (const alias of ['00', 0]) {
+    const data = { score: alias };
+    const copies = npsWithFollowUps.map((f) => ({ ...f }));
+    const copiedSubset = partitionFieldsByVisibility(npsWithFollowUps, data).visible.map((f) => ({
+      ...f,
+    }));
+    assert.deepEqual(validation.validate(copiedSubset, data, npsWithFollowUps).errors.why, [
+      'Why? is required',
+    ]);
+    assert.deepEqual(validation.validate(copies, data, npsWithFollowUps).errors.why, [
+      'Why? is required',
+    ]);
+    assert.deepEqual(
+      validation.validateFiles(copiedSubset, {}, data, npsWithFollowUps).errors.proof,
+      ['Proof is required']
+    );
+    // Fields without ids match by name.
+    const noIds = npsWithFollowUps.map(({ id: _id, ...rest }) => rest);
+    assert.deepEqual(
+      validation.validate(
+        noIds.map((f) => ({ ...f })),
+        data,
+        noIds
+      ).errors.why,
+      ['Why? is required']
+    );
+  }
+  // Copies of hidden fields are still skipped.
+  const hiddenCopies = npsWithFollowUps.map((f) => ({ ...f }));
+  assert.equal(
+    validation.validate(hiddenCopies, { score: '5' }, npsWithFollowUps).errors.why,
+    undefined
+  );
+
+  // --- (3) update checks only changed bound values ---
+  const legacyMax = {
+    id: 'r9',
+    ...rating({ validation: [{ type: 'max', value: 5.5, message: '' }] }),
+  };
+  assert.equal(
+    ratingScaleConfigError(
+      [{ ...legacyMax, validation: [{ type: 'max', value: 5.5, message: 'Max 5' }] }],
+      [legacyMax]
+    ),
+    null,
+    'message-only edit of a legacy bound is allowed'
+  );
+  assert.equal(
+    ratingScaleConfigError(
+      [
+        {
+          ...legacyMax,
+          validation: [...legacyMax.validation, { type: 'min', value: 2, message: '' }],
+        },
+      ],
+      [legacyMax]
+    ),
+    null,
+    'adding a valid bound keeps the unchanged legacy one'
+  );
+  assert.match(
+    ratingScaleConfigError(
+      [{ ...legacyMax, validation: [...legacyMax.validation, { type: 'min', value: 2.5 }] }],
+      [legacyMax]
+    ) ?? '',
+    /minimum value must be a whole number/,
+    'a new decimal bound is rejected'
+  );
+  assert.match(
+    ratingScaleConfigError(
+      [{ ...legacyMax, validation: [...legacyMax.validation, { type: 'min', value: 7 }] }],
+      [legacyMax]
+    ) ?? '',
+    /empty scale: minimum 7 is greater than maximum 5/,
+    'a changed bound that empties the scale is rejected'
+  );
+
+  // --- (4) duplication refuses an empty scale ---
+  const emptyLegacy = rating({
+    validation: [
+      { type: 'min', value: 7 },
+      { type: 'max', value: 3 },
+    ],
+  });
+  assert.match(ratingEmptyScaleError([emptyLegacy]) ?? '', /empty scale/);
+  assert.equal(ratingEmptyScaleError([legacyMax]), null, 'a legacy decimal bound can be copied');
+  let duplicated = false;
+  const duplicateStrapi: any = {
+    plugin: () => ({
+      service: () => ({
+        prepareDuplicate: async () => ({
+          title: 'Copy',
+          slug: 'copy',
+          fields: [{ id: 'd1', ...emptyLegacy }],
+        }),
+        create: async () => {
+          duplicated = true;
+          return { documentId: 'copy' };
+        },
+        can: () => true,
+      }),
+    }),
+    log: { error() {} },
+  };
+  const duplicateCtx = ctx({}, { id: 'f1' });
+  const duplicateResult: any = await formController({ strapi: duplicateStrapi }).duplicate(
+    duplicateCtx as any
+  );
+  assert.equal(duplicateCtx.status, 400);
+  assert.match(duplicateResult.error.message, /empty scale/);
+  assert.equal(duplicated, false);
+
+  // --- (5) numeric `contains` behaves the same for JSON numbers and multipart strings ---
+  const containsZero = { field: 'score', operator: 'contains' as const, value: '0' };
+  assert.equal(evaluateConditional(containsZero, { score: 10 }), true);
+  assert.equal(evaluateConditional(containsZero, { score: '10' }), true);
+  assert.equal(evaluateConditional(containsZero, { score: 5 }), false);
+  const containsFollowUp = { ...requiredWhy, conditional: containsZero };
+  for (const score of [10, '10']) {
+    assert.deepEqual(
+      validation.validate([{ id: 'f-score', ...nps() }, containsFollowUp], { score }).errors.why,
+      ['Why? is required'],
+      `contains follow-up enforced for ${JSON.stringify(score)}`
+    );
+  }
 
   console.log('rating-scale tests passed');
 };

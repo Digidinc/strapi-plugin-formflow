@@ -17,10 +17,12 @@ export const parseRatingNumber = (value: unknown): number | null => {
   return Number.isSafeInteger(parsed) ? parsed + 0 : null;
 };
 
+// Same as the server: any numeric string older versions enforced still counts.
 const parseBound = (value: unknown): number | null => {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(value.trim())) {
-    return Number(value.trim());
+  if (typeof value === 'string' && value.trim() !== '') {
+    const bound = Number(value);
+    return Number.isFinite(bound) ? bound : null;
   }
   return null;
 };
