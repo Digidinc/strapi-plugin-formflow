@@ -71,6 +71,21 @@ const isPaymentRequiredError = (error: unknown): error is PaymentRequiredError =
 };
 
 /**
+ * Thrown by `getPartial` when a resume token matches a draft that has expired.
+ */
+interface ResumeTokenExpiredError {
+  status: 410;
+  name: 'ResumeTokenExpiredError';
+  message: string;
+}
+
+const isResumeTokenExpiredError = (error: unknown): error is ResumeTokenExpiredError => {
+  return (
+    typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 410
+  );
+};
+
+/**
  * Public controller for form schema and submission endpoints
  * These endpoints are exposed via content-api routes (public access)
  */
@@ -431,7 +446,8 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
    *
    * Returns the previously-saved partial data + metadata for a resume token.
    * Save & resume is a Pro feature; when unentitled the service throws a 402
-   * which this handler maps to HTTP 402. An unknown token returns 404.
+   * which this handler maps to HTTP 402. An unknown token returns 404 and an
+   * expired one returns 410 (`ResumeTokenExpiredError`).
    *
    * @param ctx - Koa context with `slug` and `resumeToken` route params
    * @returns The saved partial data, or an appropriate error response
@@ -480,6 +496,17 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
           error: {
             status: 402,
             name: 'PaymentRequiredError',
+            message: error.message,
+          },
+        };
+      }
+
+      if (isResumeTokenExpiredError(error)) {
+        ctx.status = 410;
+        return {
+          error: {
+            status: 410,
+            name: 'ResumeTokenExpiredError',
             message: error.message,
           },
         };

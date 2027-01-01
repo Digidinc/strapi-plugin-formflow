@@ -1,6 +1,10 @@
 import type { Core } from '@strapi/strapi';
 
-import { LICENSE_CRON_NAME, TELEMETRY_CRON_NAME } from './bootstrap';
+import {
+  LICENSE_CRON_NAME,
+  RESUME_DRAFT_CLEANUP_CRON_NAME,
+  TELEMETRY_CRON_NAME,
+} from './bootstrap';
 import { stopRateLimitCleanup } from './policies/rate-limit';
 
 const destroy = async ({ strapi }: { strapi: Core.Strapi }) => {
@@ -31,6 +35,15 @@ const destroy = async ({ strapi }: { strapi: Core.Strapi }) => {
     }
   } catch (error) {
     strapi.log.error('[FormFlow] Failed to remove the telemetry heartbeat cron:', error);
+  }
+
+  // Remove the expired save & resume draft cleanup cron.
+  try {
+    if (strapi.cron && typeof strapi.cron.remove === 'function') {
+      strapi.cron.remove(RESUME_DRAFT_CLEANUP_CRON_NAME);
+    }
+  } catch (error) {
+    strapi.log.error('[FormFlow] Failed to remove the expired draft cleanup cron:', error);
   }
 
   try {
