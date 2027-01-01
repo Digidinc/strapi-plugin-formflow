@@ -67,6 +67,11 @@ let beforeWrite: (() => unknown) | null = null;
 
 const matches = (d: Draft, where: Record<string, any>) => {
   if (where.id !== undefined && d.id !== where.id) return false;
+  if (
+    where.updatedAt instanceof Date &&
+    new Date(d.updatedAt).getTime() !== where.updatedAt.getTime()
+  )
+    return false;
   if (where.status !== undefined && d.status !== where.status) return false;
   const e = where.expiresAt;
   if (e?.$gt) return d.expiresAt !== null && new Date(d.expiresAt) > e.$gt;
@@ -114,7 +119,7 @@ const strapi: any = {
           if (!row) return { count: 0 };
           if (data.data) row.data = data.data;
           if (data.metadata) row.metadata = data.metadata;
-          if (data.updatedAt) row.updatedAt = data.updatedAt.toISOString();
+          if (data.updatedAt) row.updatedAt = new Date(data.updatedAt).toISOString();
           if (data.expiresAt) row.expiresAt = data.expiresAt.toISOString();
           return { count: 1 };
         },
@@ -206,16 +211,43 @@ void (async () => {
 
   // The write waits (e.g. on a row lock) and lands after expiry: it is not
   // trusted; the save gets a new draft and token.
+  // Its time was bound before the wait, so it still matched and wrote: the write
+  // is undone (the expired draft keeps its old values) and exactly one
+  // replacement draft is created.
   const slowId = addDraft('slow-token', new Date(Date.now() + 30_000).toISOString());
-  const slowExpiry = draft(slowId).expiresAt;
+  const slowBefore = { ...draft(slowId) };
   beforeWrite = () => {
     beforeWrite = null;
     clockOffset += 60_000;
   };
-  const slow = await save('slow-token');
+  const createdBeforeSlow = created.length;
+  const slow = await save('slow-token', { name: 'late' });
   assert.notEqual(slow.resumeToken, 'slow-token');
-  assert.equal(draft(slowId).expiresAt, slowExpiry, 'a late write never moves the expiry');
+  assert.equal(created.length, createdBeforeSlow + 1, 'exactly one replacement');
+  assert.deepEqual(created[created.length - 1].data, { name: 'late' });
+  assert.equal(
+    draft(slowId).expiresAt,
+    slowBefore.expiresAt,
+    'a late write never moves the expiry'
+  );
+  assert.deepEqual(draft(slowId).data, slowBefore.data, 'the late write was undone');
+  assert.equal(draft(slowId).updatedAt, slowBefore.updatedAt);
   await assertExpired(load('slow-token'));
+  clockOffset = 0;
+
+  // A load whose legacy expiry write waits (a row lock) past the expiry: the
+  // clock is read after the wait, so it answers 410, like any later load.
+  addDraft(
+    'legacy-blocked',
+    null,
+    new Date(Date.now() - EXPIRY_DAYS * DAY_MS + 30_000).toISOString()
+  );
+  beforeWrite = () => {
+    beforeWrite = null;
+    clockOffset += 60_000;
+  };
+  await assertExpired(load('legacy-blocked'));
+  await assertExpired(load('legacy-blocked'));
   clockOffset = 0;
 
   // The draft is deleted before the write (cleanup, admin): a new draft and token.
@@ -280,6 +312,11 @@ void (async () => {
   // window once, when first touched, and are then checked like any other.
   const legacyLiveId = addDraft('legacy-live', null, at(-5));
   assert.ok(await load('legacy-live'));
+  assert.equal(
+    draft(legacyLiveId).metadata.expiresAt,
+    draft(legacyLiveId).expiresAt,
+    'the backfill writes the metadata copy too'
+  );
   assert.equal(
     draft(legacyLiveId).expiresAt,
     new Date(new Date(draft(legacyLiveId).updatedAt).getTime() + EXPIRY_DAYS * DAY_MS).toISOString()

@@ -305,7 +305,12 @@ const draftExpiresAt = async (strapi: Core.Strapi, row: DraftRow): Promise<Date>
     const query = strapi.db.query(SUBMISSION_CONTENT_TYPE_UID);
     const { count } = await query.updateMany({
       where: { id: row.id, expiresAt: { $null: true } },
-      data: { expiresAt },
+      // The metadata copy too, so an older version dropping the column cannot
+      // make this draft fall back to a newer updatedAt (and revive it).
+      data: {
+        expiresAt,
+        metadata: { ...(row.metadata || {}), expiresAt: expiresAt.toISOString() },
+      },
     });
     if (count === 0) {
       const stored = await query.findOne({ select: ['expiresAt'], where: { id: row.id } });
@@ -1353,7 +1358,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       // form are bounded by the daily cleanup, so this stays cheap.
       const drafts = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).findMany({
         filters: { status: 'draft', form: { documentId: form.documentId } },
-      })) as unknown as Array<DraftRow & { metadata?: Record<string, unknown> }>;
+      })) as unknown as Array<
+        DraftRow & { data?: Record<string, unknown>; metadata?: Record<string, unknown> }
+      >;
 
       const existing = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
 
@@ -1363,25 +1370,49 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         // extension. If it cannot write for any reason (expired, deleted, a
         // lock timeout) or it lands at or after expiry (it waited on a lock),
         // the save goes into a new draft and token instead of failing.
+        const query = strapi.db.query(SUBMISSION_CONTENT_TYPE_UID);
         let count = 0;
         let expiresAt: Date | null = null;
+        const writtenAt = new Date();
         try {
           expiresAt = await draftExpiresAt(strapi, existing);
-          const now = new Date();
-          ({ count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
-            where: { id: existing.id, status: 'draft', expiresAt: { $gt: now } },
+          ({ count } = await query.updateMany({
+            where: { id: existing.id, status: 'draft', expiresAt: { $gt: writtenAt } },
             data: {
               data: sanitizedData,
-              metadata: { ...(existing.metadata || {}), resumeToken, updatedAt: now.toISOString() },
-              updatedAt: now,
+              metadata: {
+                ...(existing.metadata || {}),
+                resumeToken,
+                updatedAt: writtenAt.toISOString(),
+              },
+              updatedAt: writtenAt,
             },
           }));
         } catch (error) {
           strapi.log.warn(`[FormFlow] Save & resume write failed, starting a new draft: ${error}`);
         }
 
+        // `writtenAt` was bound before the write could wait on a lock, so decide
+        // with the clock read after it returns.
         if (count > 0 && expiresAt && Date.now() < expiresAt.getTime()) {
           return { resumeToken, expiresAt: expiresAt.toISOString() };
+        }
+        if (count > 0) {
+          // The write landed on an expired draft: put its previous values back
+          // (unless a later write replaced ours), then save into one new draft.
+          await query
+            .updateMany({
+              where: { id: existing.id, updatedAt: writtenAt },
+              data: {
+                data: existing.data ?? {},
+                // Keep the expiry copy a legacy backfill may just have added.
+                metadata: { ...(existing.metadata ?? {}), expiresAt: expiresAt?.toISOString() },
+                updatedAt: new Date(existing.updatedAt ?? writtenAt),
+              },
+            })
+            .catch((error: unknown) =>
+              strapi.log.warn(`[FormFlow] Could not undo a late save & resume write: ${error}`)
+            );
         }
       }
     }
@@ -1455,11 +1486,14 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     >;
 
     const record = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
+    // A legacy draft's one-time expiry write can wait on a lock, so the clock
+    // is read after it: never decide expiry with a time taken before a wait.
+    const expiresAt = record ? await draftExpiresAt(strapi, record) : null;
     const now = Date.now();
 
     // The same check everywhere: valid only while now < expiresAt. The expiry
     // never moves, so once a token answers 410 it keeps answering 410.
-    if (record && now >= (await draftExpiresAt(strapi, record)).getTime()) {
+    if (expiresAt && now >= expiresAt.getTime()) {
       throw resumeTokenExpiredError();
     }
 
