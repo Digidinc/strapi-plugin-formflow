@@ -222,6 +222,7 @@ export function createLicenseService(
         strapi.log.info('[FormFlow License] License key activated.');
       }
     } catch (error) {
+      _activationRefusal = null;
       strapi.log.warn(
         '[FormFlow License] Activation attempt failed — proceeding to validate:',
         error

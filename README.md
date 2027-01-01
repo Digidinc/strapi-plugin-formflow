@@ -131,10 +131,12 @@ module.exports = ({ env }) => ({
 
 FormFlow reports a site URL in only two cases:
 
-- `server.url` is set to an absolute `http(s)` URL.
-- Strapi runs in development and reports `http://localhost:<port>`.
+- `server.url` is set to an absolute `http(s)` URL. Its origin is sent as-is.
+- `server.url` is not absolute, Strapi runs with `NODE_ENV=development`, and Strapi itself derives `http://localhost:<port>`, which it does when it binds to `0.0.0.0`, `127.0.0.1`, `::` or `localhost`. This is the only localhost exception. A production process bound to `127.0.0.1` behind a reverse proxy is never reported as localhost.
 
-In every other case it sends no site URL, and Freemius counts the activation as a regular site. This includes a `server.url` that is empty or relative, and a host-derived address such as `0.0.0.0`, `127.0.0.1` or a container hostname. The URL is sent only when a key activates, which happens once per install; routine license checks do not send it. Installs that were activated before this change keep their existing activation. To have an install re-evaluated, deactivate it from your account dashboard, then clear its stored activation or start from a fresh database.
+In every other case it sends no site URL, and Freemius counts the activation as a regular site. This includes a `server.url` that is empty or relative, and a host-derived address such as `0.0.0.0`, `127.0.0.1` or a container hostname. Default Strapi Cloud domains (`*.strapiapp.com`) are not on Freemius's documented list of development patterns, so a Strapi Cloud project counts as a regular site even if you use it for staging.
+
+The URL is sent only when a key activates, which happens once per install; routine license checks do not send it. Installs that were activated before this change keep their existing activation. To free a slot that a development or staging install is using, deactivate that installation from your account dashboard.
 
 If Freemius refuses an activation, for example because every slot is in use or the license does not allow this site, the server log says so with Freemius's error code. It does not report the refusal as a connectivity failure.
 
