@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 
 import type { Core } from '@strapi/strapi';
 
+import { MIN_SAVE_RESUME_EXPIRY_DAYS } from '../config';
 import { isEmptyValue, partitionFieldsByVisibility } from '../utils/validation-rules';
 import type { ValidatableField, UploadedFileMeta, UploadedFilesMap } from './validation';
 
@@ -272,6 +273,16 @@ const createResumeToken = (issuedAt: Date): string =>
 const resumeTokenIssuedAt = (token: string): number | null => {
   const match = RESUME_TOKEN_PATTERN.exec(token);
   return match ? parseInt(match[1], 36) : null;
+};
+
+/**
+ * The `updatedAt` a write actually stored, which is what getPartial checks.
+ * `fallback` is a time taken before the write, so using it when the value is
+ * missing or unparseable can only understate the expiry, never overstate it.
+ */
+const storedTime = (value: string | Date | undefined, fallback: number): number => {
+  const time = new Date(value ?? fallback).getTime();
+  return Number.isNaN(time) ? fallback : time;
 };
 
 const resumeTokenExpiredError = () => ({
@@ -1302,56 +1313,78 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // coerce types) but do NOT validate, upload files, or trigger hooks.
     const sanitizedData = validationService.sanitize(form.fields || [], draftData);
     const expiryMs = resumeExpiryMs(strapi);
-    // One timestamp is both stored as the draft's `updatedAt` and used for the
-    // returned `expiresAt`, so the response matches what getPartial checks.
-    const savedAt = new Date();
-    const cutoff = new Date(savedAt.getTime() - expiryMs);
 
     // Resume an existing draft when a token is replayed, otherwise create a new one.
     if (resumeToken) {
       // The token lives inside the `metadata` JSON column. Querying JSON sub-keys
       // is not portable across DB connectors, so filter by the relational/enum
       // columns (form + draft status) and match the token in memory. Drafts per
-      // form are bounded by expiry, so this stays cheap. Expired drafts are
-      // excluded so an old token can never be revived by saving again.
+      // form are bounded by expiry, so this stays cheap. The date filter is only
+      // a prefilter; the binding expiry decision is made under the row lock below.
       const drafts = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).findMany({
         filters: {
           status: 'draft',
           form: { documentId: form.documentId },
-          updatedAt: { $gt: cutoff.toISOString() },
+          updatedAt: { $gt: new Date(Date.now() - expiryMs).toISOString() },
         },
-      })) as unknown as Array<{ id: number; metadata?: Record<string, unknown> }>;
+      })) as unknown as Array<{
+        id: number;
+        documentId: string;
+        metadata?: Record<string, unknown>;
+      }>;
 
       const existing = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
 
       if (existing) {
-        // Conditional single-row UPDATE: it only matches while the draft is still
-        // live, so it cannot race the cleanup cron's DELETE. Either the update
-        // wins (and the fresh `updatedAt` keeps the row out of the DELETE) or
-        // the delete wins, nothing matches, and we fall through to a new draft.
-        const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
-          where: { id: existing.id, status: 'draft', updatedAt: { $gt: cutoff } },
-          data: {
-            data: sanitizedData,
-            metadata: {
-              ...(existing.metadata || {}),
-              resumeToken,
-              updatedAt: savedAt.toISOString(),
-            },
-            updatedAt: savedAt,
-          },
+        const storedAt = await strapi.db.transaction(async () => {
+          // Lock the draft row: the cleanup DELETE and concurrent saves of this
+          // draft wait for us, so the expiry decision and the write are atomic.
+          // (SQLite ignores FOR UPDATE; its writes are already serialized.)
+          const row = (await strapi.db
+            .queryBuilder(SUBMISSION_CONTENT_TYPE_UID)
+            .select(['id', 'updatedAt'])
+            .where({ id: existing.id, status: 'draft' })
+            .forUpdate()
+            .first()
+            .execute()) as { updatedAt?: string | Date } | null;
+
+          // Decided after taking the lock and before any write: a purged or
+          // already-expired draft is never extended, and falls through to a
+          // new draft with a new token.
+          const decidedAt = Date.now();
+          if (!row || new Date(row.updatedAt ?? 0).getTime() + expiryMs <= decidedAt) {
+            return null;
+          }
+
+          // Through the Document Service so lifecycles and middleware run. Its
+          // timestamps lifecycle stamps `updatedAt` now, while we hold the lock,
+          // so each save's timestamp is later than the previous one's and the
+          // expiry only moves forward.
+          const updated = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).update({
+            documentId: existing.documentId,
+            data: {
+              data: sanitizedData,
+              metadata: {
+                ...(existing.metadata || {}),
+                resumeToken,
+                updatedAt: new Date().toISOString(),
+              },
+            } as Record<string, unknown>,
+          })) as { updatedAt?: string | Date } | null;
+
+          return storedTime(updated?.updatedAt, decidedAt);
         });
 
-        if (count > 0) {
-          return {
-            resumeToken,
-            expiresAt: new Date(savedAt.getTime() + expiryMs).toISOString(),
-          };
+        if (storedAt !== null) {
+          return { resumeToken, expiresAt: new Date(storedAt + expiryMs).toISOString() };
         }
       }
     }
 
-    const newToken = createResumeToken(savedAt);
+    // Issued before the row is written, so the token's time never exceeds the
+    // draft's own timestamps (getPartial's purged-token rule relies on that).
+    const issuedAt = new Date();
+    const newToken = createResumeToken(issuedAt);
 
     const created = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).create({
       data: {
@@ -1366,14 +1399,11 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       },
     })) as { updatedAt?: string | Date } | null;
 
-    // The row's own timestamp is what getPartial checks. `savedAt` precedes it,
-    // so falling back to it (missing/unparseable value) can only understate.
-    const rowTime = new Date(created?.updatedAt ?? savedAt).getTime();
-    const storedAt = Number.isNaN(rowTime) ? savedAt.getTime() : rowTime;
-
     return {
       resumeToken: newToken,
-      expiresAt: new Date(storedAt + expiryMs).toISOString(),
+      expiresAt: new Date(
+        storedTime(created?.updatedAt, issuedAt.getTime()) + expiryMs
+      ).toISOString(),
     };
   },
 
@@ -1426,12 +1456,15 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     const now = Date.now();
 
     if (!record) {
-      // Cleanup only purges a draft once its last save is past expiry, and the
-      // last save is never earlier than the token's issue time. So a missing
-      // draft whose token was issued longer ago than the expiry window is
-      // expired (if it ever existed). A forged token only gets 410 over 404.
+      // Fixed rule, independent of the current config: cleanup only purges a
+      // draft after it expired, expiry is at least MIN_SAVE_RESUME_EXPIRY_DAYS
+      // after the last save, and the last save is never earlier than the
+      // token's issue time. So a purged draft's token is always at least that
+      // old, and a missing draft with such a token is answered as expired. A
+      // younger token cannot have been purged by expiry, so it stays a 404.
+      // A forged token only gets 410 over 404.
       const issuedAt = resumeTokenIssuedAt(resumeToken);
-      if (issuedAt !== null && issuedAt + expiryMs <= now) {
+      if (issuedAt !== null && issuedAt + MIN_SAVE_RESUME_EXPIRY_DAYS * DAY_MS <= now) {
         throw resumeTokenExpiredError();
       }
       return null;

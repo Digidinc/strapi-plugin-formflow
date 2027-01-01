@@ -27,6 +27,12 @@
  */
 export const MAX_SAVE_RESUME_EXPIRY_DAYS = 3650;
 
+/**
+ * Lower bound for `saveResumeExpiryDays`. It is also the fixed rule behind the
+ * purged-token 410: no draft can be purged before it is this many days old.
+ */
+export const MIN_SAVE_RESUME_EXPIRY_DAYS = 1;
+
 export interface FormFlowConfig {
   recaptcha: {
     enabled: boolean;
@@ -101,11 +107,11 @@ export default {
       if (
         typeof days !== 'number' ||
         !Number.isInteger(days) ||
-        days < 1 ||
+        days < MIN_SAVE_RESUME_EXPIRY_DAYS ||
         days > MAX_SAVE_RESUME_EXPIRY_DAYS
       ) {
         throw new Error(
-          `[FormFlow] config "saveResumeExpiryDays" must be a whole number of days from 1 to ${MAX_SAVE_RESUME_EXPIRY_DAYS} (got ${String(days)}).`
+          `[FormFlow] config "saveResumeExpiryDays" must be a whole number of days from ${MIN_SAVE_RESUME_EXPIRY_DAYS} to ${MAX_SAVE_RESUME_EXPIRY_DAYS} (got ${String(days)}).`
         );
       }
     }
