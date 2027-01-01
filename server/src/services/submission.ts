@@ -1320,7 +1320,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       // is not portable across DB connectors, so filter by the relational/enum
       // columns (form + draft status) and match the token in memory. Drafts per
       // form are bounded by expiry, so this stays cheap. The date filter is only
-      // a prefilter; the binding expiry decision is made under the row lock below.
+      // a prefilter; the binding expiry decision is the conditional update below.
       const drafts = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).findMany({
         filters: {
           status: 'draft',
@@ -1336,30 +1336,26 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       const existing = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
 
       if (existing) {
-        const storedAt = await strapi.db.transaction(async () => {
-          // Lock the draft row: the cleanup DELETE and concurrent saves of this
-          // draft wait for us, so the expiry decision and the write are atomic.
-          // (SQLite ignores FOR UPDATE; its writes are already serialized.)
-          const row = (await strapi.db
-            .queryBuilder(SUBMISSION_CONTENT_TYPE_UID)
-            .select(['id', 'updatedAt'])
-            .where({ id: existing.id, status: 'draft' })
-            .forUpdate()
-            .first()
-            .execute()) as { updatedAt?: string | Date } | null;
+        // One conditional UPDATE decides expiry and extends it in the same
+        // statement: it only matches while the draft is still live, so it can
+        // never extend an expired draft and needs no lock or transaction (which
+        // SQLite cannot do without SQLITE_BUSY). If it matches nothing (expired,
+        // or deleted by the cleanup in a race), the save falls through to a new
+        // draft and token instead of failing.
+        const claimedAt = new Date();
+        const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
+          where: {
+            id: existing.id,
+            status: 'draft',
+            updatedAt: { $gt: new Date(claimedAt.getTime() - expiryMs) },
+          },
+          data: { updatedAt: claimedAt },
+        });
 
-          // Decided after taking the lock and before any write: a purged or
-          // already-expired draft is never extended, and falls through to a
-          // new draft with a new token.
-          const decidedAt = Date.now();
-          if (!row || new Date(row.updatedAt ?? 0).getTime() + expiryMs <= decidedAt) {
-            return null;
-          }
-
-          // Through the Document Service so lifecycles and middleware run. Its
-          // timestamps lifecycle stamps `updatedAt` now, while we hold the lock,
-          // so each save's timestamp is later than the previous one's and the
-          // expiry only moves forward.
+        if (count > 0) {
+          // The claim just made the draft live for a full window, so the
+          // cleanup cannot remove it now. Write the values through the Document
+          // Service so lifecycles and middleware run.
           const updated = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).update({
             documentId: existing.documentId,
             data: {
@@ -1372,11 +1368,10 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
             } as Record<string, unknown>,
           })) as { updatedAt?: string | Date } | null;
 
-          return storedTime(updated?.updatedAt, decidedAt);
-        });
-
-        if (storedAt !== null) {
-          return { resumeToken, expiresAt: new Date(storedAt + expiryMs).toISOString() };
+          if (updated) {
+            const storedAt = storedTime(updated.updatedAt, claimedAt.getTime());
+            return { resumeToken, expiresAt: new Date(storedAt + expiryMs).toISOString() };
+          }
         }
       }
     }
