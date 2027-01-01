@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LicenseRef-FormFlow-EE — Commercial. See LICENSE-EE. Not covered by MIT. */
 
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
@@ -22,7 +22,14 @@ import {
 /** Restore the real fetch after stubbing it, so tests never leak into each other. */
 const realFetch = globalThis.fetch;
 const INSTANCE_NAME = '7f4a1b2c-3d4e-5f60-8a9b-0c1d2e3f4a5b';
+// validate() compares `expiration` with the wall clock, so pin it: fixture expiries
+// must not turn into failures as real time passes them.
+const FIXED_NOW = Date.parse('2026-06-01T00:00:00.000Z');
+test.beforeEach(() => {
+  mock.timers.enable({ apis: ['Date'], now: FIXED_NOW });
+});
 test.afterEach(() => {
+  mock.timers.reset();
   globalThis.fetch = realFetch;
 });
 
@@ -164,11 +171,22 @@ test('activate sends a hyphen-free uid and the license key', async () => {
   assert.equal(sent.license_key, 'K');
 });
 
-test('toSiteUrl keeps real http(s) site URLs and drops bind addresses and junk', () => {
+test('toSiteUrl sends only the origin: no credentials, path, query or fragment', () => {
   assert.equal(toSiteUrl('https://cms.example.com'), 'https://cms.example.com');
   assert.equal(toSiteUrl('http://localhost:1337'), 'http://localhost:1337');
-  assert.equal(toSiteUrl('https://staging.example.com/cms'), 'https://staging.example.com/cms');
-  // Strapi's fallback when server.url is unset outside development: not a site.
+  assert.equal(
+    toSiteUrl('https://staging.example.com:8443/cms'),
+    'https://staging.example.com:8443'
+  );
+  // Regression: a configured URL may carry proxy credentials and tokens.
+  assert.equal(
+    toSiteUrl('https://user:s3cret@cms.example.com/path?token=abc#frag'),
+    'https://cms.example.com'
+  );
+  assert.equal(toSiteUrl('https://CMS.Example.com/'), 'https://cms.example.com');
+});
+
+test('toSiteUrl drops bind addresses and anything that is not an http(s) site', () => {
   assert.equal(toSiteUrl('http://0.0.0.0:1337'), undefined);
   assert.equal(toSiteUrl('http://[::]:1337'), undefined);
   assert.equal(toSiteUrl('/api'), undefined);
@@ -177,7 +195,7 @@ test('toSiteUrl keeps real http(s) site URLs and drops bind addresses and junk',
   assert.equal(toSiteUrl(undefined), undefined);
 });
 
-test('activate sends the site URL so Freemius can apply its localhost/staging rules', async () => {
+test('activate sends the site origin so Freemius can apply its localhost/staging rules', async () => {
   const bodies: any[] = [];
   globalThis.fetch = (async (_u: any, init: any) => {
     bodies.push(JSON.parse(init.body));
@@ -188,11 +206,13 @@ test('activate sends the site URL so Freemius can apply its localhost/staging ru
   await activate({
     licenseKey: 'K',
     instanceName: INSTANCE_NAME,
-    siteUrl: 'http://localhost:1337',
+    siteUrl: 'https://user:s3cret@staging.example.com/cms?token=abc#frag',
   });
   await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME, siteUrl: 'http://0.0.0.0:1337' });
   await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME });
-  assert.equal(bodies[0].url, 'http://localhost:1337');
+  assert.equal(bodies[0].url, 'https://staging.example.com');
+  assert.equal(JSON.stringify(bodies[0]).includes('s3cret'), false);
+  assert.equal(JSON.stringify(bodies[0]).includes('token'), false);
   // No usable URL: `url` is omitted entirely, exactly as before this change.
   assert.equal('url' in bodies[1], false);
   assert.equal('url' in bodies[2], false);
@@ -207,10 +227,10 @@ test('activate recovers install id from license_activated error', async () => {
       { status: 200 }
     )) as any;
   const r = await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME });
-  assert.equal(r?.instanceId, '777');
+  assert.equal(r && 'instanceId' in r ? r.instanceId : null, '777');
 });
 
-test('activate returns null on an unrecoverable failure', async () => {
+test('activate reports a definitive Freemius rejection as a refusal, not as null', async () => {
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ error: { code: 'invalid_license_key' } }), {
       status: 200,
@@ -218,7 +238,49 @@ test('activate returns null on an unrecoverable failure', async () => {
   const realWarn = console.warn;
   console.warn = () => {};
   try {
+    assert.deepEqual(await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME }), {
+      refused: 'invalid_license_key',
+    });
+  } finally {
+    console.warn = realWarn;
+  }
+});
+
+test('activate returns null when Freemius gives no answer', async () => {
+  globalThis.fetch = (async () => new Response('{}', { status: 503 })) as any;
+  const realWarn = console.warn;
+  console.warn = () => {};
+  try {
     assert.equal(await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME }), null);
+  } finally {
+    console.warn = realWarn;
+  }
+});
+
+test('activate explains a site-policy refusal (license_error)', async () => {
+  const realWarn = console.warn;
+  const messages: string[] = [];
+  try {
+    console.warn = (...args: unknown[]) => messages.push(args.map(String).join(' '));
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'license_error',
+            message: 'License activation is not authorized for the site(s) listed below',
+          },
+        }),
+        { status: 200 }
+      )) as any;
+    assert.deepEqual(await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME }), {
+      refused: 'license_error',
+    });
+    assert.equal(
+      messages.some(
+        (m) => m.includes('license_error') && m.includes('does not allow activation on this site')
+      ),
+      true
+    );
   } finally {
     console.warn = realWarn;
   }
@@ -240,7 +302,9 @@ test('activate reports WHY it was refused, without echoing the upstream message'
         { status: 400 }
       )) as any;
 
-    assert.equal(await activate({ licenseKey: secret, instanceName: INSTANCE_NAME }), null);
+    assert.deepEqual(await activate({ licenseKey: secret, instanceName: INSTANCE_NAME }), {
+      refused: 'license_utilized',
+    });
     assert.equal(
       messages.some((m) => m.includes('license_utilized')),
       true,
@@ -261,7 +325,7 @@ test('validate active → valid + tier from plan_id', async () => {
     new Response(
       JSON.stringify({
         plan_id: FREEMIUS_BUSINESS_PLAN_ID,
-        expiration: '2099-01-01 00:00:00',
+        expiration: '2027-01-01 00:00:00',
         is_cancelled: false,
       }),
       { status: 200 }
@@ -271,7 +335,7 @@ test('validate active → valid + tier from plan_id', async () => {
     {
       valid: true,
       tier: 'business',
-      validUntil: parseDate('2099-01-01 00:00:00'),
+      validUntil: parseDate('2027-01-01 00:00:00'),
       status: 'active',
     }
   );
@@ -299,7 +363,7 @@ test('validate cancelled → hard-expire', async () => {
     new Response(
       JSON.stringify({
         plan_id: FREEMIUS_PRO_PLAN_ID,
-        expiration: '2099-01-01 00:00:00',
+        expiration: '2027-01-01 00:00:00',
         is_cancelled: true,
       }),
       { status: 200 }
@@ -413,7 +477,7 @@ test('deactivate swallows a connectivity failure', async () => {
 
 test('validate unknown plan_id fails closed to free', async () => {
   globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ plan_id: '999999', expiration: '2099-01-01 00:00:00' }), {
+    new Response(JSON.stringify({ plan_id: '999999', expiration: '2027-01-01 00:00:00' }), {
       status: 200,
     })) as any;
   const r = await validate({ licenseKey: 'K', instanceId: '555', instanceName: INSTANCE_NAME });

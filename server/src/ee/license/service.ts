@@ -108,6 +108,8 @@ export function createLicenseService(
   let _initialResolution: Promise<void> = Promise.resolve();
   let _refreshTimer: ReturnType<typeof setInterval> | null = null;
   let _instanceId: string | null = null;
+  // Code of the last activation Freemius refused; cleared by any other outcome.
+  let _activationRefusal: string | null = null;
 
   function readConfig(): LicenseConfig {
     return strapi.config.get(PLUGIN_CONFIG_ID, {}) as LicenseConfig;
@@ -174,6 +176,25 @@ export function createLicenseService(
   }
 
   /**
+   * The site URL reported to Freemius on activation: an explicitly configured
+   * absolute `server.url`, or in development the `http://localhost:<port>` Strapi
+   * derives itself. Never anything else derived from `server.host` — a bind address
+   * or container hostname is not the site, and `127.0.0.1` on a reverse-proxied
+   * production server would pass for localhost. `undefined` means send no URL.
+   */
+  function resolveSiteUrl(): string | undefined {
+    const configured = strapi.config.get<string>('server.url', '');
+    if (/^https?:\/\//i.test(configured)) return configured;
+    if (strapi.config.get<string>('environment') !== 'development') return undefined;
+    const derived = strapi.config.get<string>('server.absoluteUrl', '');
+    try {
+      return new URL(derived).hostname === 'localhost' ? derived : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Activate the license key on first boot. A freshly purchased key is 'inactive'
    * until activated; activation flips it to 'active' so the subsequent validate()
    * resolves the tier. Idempotent: once we hold a persisted instance id we skip
@@ -187,12 +208,12 @@ export function createLicenseService(
       const result = await dependencies.activate({
         licenseKey,
         instanceName: await resolveInstanceName(),
-        // The server origin is the licensed install (the admin may be hosted
-        // elsewhere). Set `server.url` to the public URL so Freemius sees the
-        // real domain; see "Site URL and activations" in the README.
-        siteUrl: strapi.config.get<string>('server.absoluteUrl'),
+        // The server is the licensed install (the admin may be hosted elsewhere).
+        // See "Site URL and license activations" in the README.
+        siteUrl: resolveSiteUrl(),
       });
-      if (result) {
+      _activationRefusal = result && 'refused' in result ? result.refused : null;
+      if (result && !('refused' in result)) {
         _instanceId = result.instanceId;
         await store().set({ key: INSTANCE_ID_KEY, value: result.instanceId });
         // Bind the persisted hash to the key we just activated, so a same-key
@@ -238,12 +259,18 @@ export function createLicenseService(
       // grace window keeps counting from the last successful validation.
       if (result.status === 'error') {
         const now = dependencies.now();
+        // With no install id, validate() could not even ask; if Freemius refused the
+        // activation, say so instead of blaming the network.
+        const reason =
+          _activationRefusal && !_instanceId
+            ? `Activation refused by the licensing service (${_activationRefusal})`
+            : 'Validation unreachable';
         if (hasUsableCache(now)) {
           _tier = _cache!.tier;
           _state = 'grace';
           _resolution = 'resolved';
           strapi.log.info(
-            '[FormFlow License] Validation unreachable — serving cached entitlement within grace period.'
+            `[FormFlow License] ${reason} — serving cached entitlement within grace period.`
           );
         } else {
           _tier = 'free';
@@ -251,11 +278,11 @@ export function createLicenseService(
           _resolution = 'unavailable';
           if (_cache === null) {
             strapi.log.warn(
-              '[FormFlow License] Validation unreachable and no prior cache — running as free tier.'
+              `[FormFlow License] ${reason} and no prior cache — running as free tier.`
             );
           } else {
             strapi.log.warn(
-              '[FormFlow License] Validation unreachable and grace period elapsed — entitlements expired.'
+              `[FormFlow License] ${reason} and grace period elapsed — entitlements expired.`
             );
           }
         }

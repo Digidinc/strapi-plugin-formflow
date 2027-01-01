@@ -17,7 +17,7 @@ const ACTIVATE_TIMEOUT_MS = 15_000;
 export interface MorActivateParams {
   licenseKey: string;
   instanceName: string;
-  /** Strapi's `server.absoluteUrl`; filtered through {@link toSiteUrl} before it is sent. */
+  /** The install's public URL; reduced to its origin by {@link toSiteUrl} before it is sent. */
   siteUrl?: string;
 }
 
@@ -25,6 +25,15 @@ export interface MorActivateResult {
   instanceId: string;
   tier: Tier;
   validUntil: Date | null;
+}
+
+/**
+ * Freemius answered and refused the activation (slots used up, a site the licence
+ * does not allow, a bad key, …). Distinct from `null` — no answer at all — so the
+ * caller can report a refusal as a refusal rather than as "unreachable".
+ */
+export interface MorActivateRefusal {
+  refused: string;
 }
 
 export interface MorValidateParams {
@@ -85,18 +94,19 @@ export function toUid(instanceName: string): string | null {
  * localhost/staging/dev rules (`localhost`, `*.local`, `*.test`, `staging.*`, …) against
  * this domain, so without it every local or staging boot takes a paid slot.
  *
- * Returns `undefined` — omit `url`, the pre-fix behaviour — unless the value is an
- * http(s) URL with a real host. Strapi builds `server.absoluteUrl` from the bind
- * address when `server.url` is unset, so outside development it can be
- * `http://0.0.0.0:1337`: that names no site, and must not be passed off as one.
+ * Only the ORIGIN (scheme, host, port) is ever sent: the domain is all Freemius
+ * matches on, and a configured URL can carry proxy credentials (`user:pass@`), query
+ * tokens or fragments that must never leave the server. Returns `undefined` — omit
+ * `url`, the pre-fix behaviour — for anything that is not http(s) with a real host;
+ * an unspecified bind address (`0.0.0.0`, `::`) names no site.
  */
 export function toSiteUrl(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
   try {
-    const { protocol, hostname } = new URL(value);
+    const { protocol, hostname, origin } = new URL(value);
     if (protocol !== 'http:' && protocol !== 'https:') return undefined;
     if (hostname === '0.0.0.0' || hostname === '[::]') return undefined;
-    return value;
+    return origin;
   } catch {
     return undefined;
   }
@@ -232,6 +242,16 @@ export async function morFetch(
   }
 }
 
+/** Next step for the activation refusals an admin can act on. */
+const ACTIVATION_HINT: Record<string, string> = {
+  license_utilized:
+    ' — every activation slot for this key is in use. Deactivate the installation you no longer use from your account dashboard, then restart Strapi.',
+  // Freemius's documented example for this code: "License activation is not authorized
+  // for the site(s) listed below".
+  license_error:
+    ' — the licence does not allow activation on this site. Check the site URL this install reports (Strapi `server.url`) and the licence in your account dashboard.',
+};
+
 /**
  * Activate a license key against Freemius, binding it to this install's uid.
  * Returns the new install id and a best-effort tier, or `null` on any failure.
@@ -244,7 +264,9 @@ export async function morFetch(
  * The `install_api_token` / `install_secret_key` / `user_secret_key` fields that
  * Freemius also returns are deliberately ignored — never persisted, logged, or sent.
  */
-export async function activate(params: MorActivateParams): Promise<MorActivateResult | null> {
+export async function activate(
+  params: MorActivateParams
+): Promise<MorActivateResult | MorActivateRefusal | null> {
   const uid = toUid(params.instanceName);
   if (!uid) return null;
 
@@ -280,20 +302,19 @@ export async function activate(params: MorActivateParams): Promise<MorActivateRe
     }
   }
 
-  // Say WHY activation was refused. Without this the caller only ever reports
-  // "validation unreachable", which sends an admin who has simply run out of
-  // activation slots off debugging their network. Log the code, never the upstream
-  // message — messages are free text and must not become a way for the licence key
-  // to reach the logs.
+  // Say WHY activation was refused, and tell the caller it WAS refused: otherwise it
+  // only ever reports "validation unreachable", which sends an admin who has run out
+  // of slots, or whose site the licence does not allow, off debugging their network.
+  // Log the code, never the upstream message — messages are free text and must not
+  // become a way for the licence key to reach the logs.
   if (outcome.kind === 'client-error') {
-    const hint =
-      outcome.code === 'license_utilized'
-        ? ' — every activation slot for this key is in use. Deactivate the installation you no longer use from your account dashboard, then restart Strapi.'
-        : '';
-    console.warn(`[FormFlow License] Activation refused (${outcome.code})${hint || '.'}`);
+    console.warn(
+      `[FormFlow License] Activation refused by the licensing service (${outcome.code})${ACTIVATION_HINT[outcome.code] ?? '.'}`
+    );
+    return { refused: outcome.code };
   }
 
-  // Any other failure falls through to validate(), whose missing-install-id guard
+  // No answer at all: fall through to validate(), whose missing-install-id guard
   // holds entitlement in grace rather than hard-expiring a possibly-valid key.
   return null;
 }

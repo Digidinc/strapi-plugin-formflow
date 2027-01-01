@@ -118,16 +118,25 @@ Instance-wide reCAPTCHA values provide defaults; per-form spam settings take pre
 
 ### Site URL and license activations
 
-When a paid license key activates, FormFlow sends Strapi's server URL (`server.absoluteUrl`) to the licensing service (Freemius) as the site URL. Freemius uses that domain to recognize local, staging and development sites, such as `localhost`, `*.local`, `*.test`, `dev.*` and `staging.*`, and does not count them against your activation quota. Set `url` in `config/server.js` to each environment's public URL so the real domain is reported:
+When a paid license key activates, FormFlow sends the licensing service (Freemius) the origin of this install's public URL: scheme, host and port only. It never sends a path, query string, fragment or credentials. Freemius can use that domain to recognize local, staging and development sites. Its own rules decide what counts, and they can differ per license. Under Freemius's defaults, domains such as `localhost`, `*.local`, `*.test`, `dev.*` and `staging.*` are not counted against the activation quota.
+
+Set `url` in `config/server.js` to an absolute public URL in every environment you deploy, for example through an environment variable that differs per environment:
 
 ```js
 // config/server.js
 module.exports = ({ env }) => ({
-  url: env('PUBLIC_URL', ''), // e.g. https://cms.example.com or https://staging.example.com
+  url: env('PUBLIC_URL', ''), // e.g. https://cms.example.com in production, https://staging.example.com on staging
 });
 ```
 
-In development, Strapi already reports `http://localhost:<port>`. If no public URL is set and Strapi only knows a bind address such as `0.0.0.0`, FormFlow sends no site URL, and that activation counts as a regular site. The URL is sent only when the key activates (once per install); routine license checks do not send it.
+FormFlow reports a site URL in only two cases:
+
+- `server.url` is set to an absolute `http(s)` URL.
+- Strapi runs in development and reports `http://localhost:<port>`.
+
+In every other case it sends no site URL, and Freemius counts the activation as a regular site. This includes a `server.url` that is empty or relative, and a host-derived address such as `0.0.0.0`, `127.0.0.1` or a container hostname. The URL is sent only when a key activates, which happens once per install; routine license checks do not send it. Installs that were activated before this change keep their existing activation. To have an install re-evaluated, deactivate it from your account dashboard, then clear its stored activation or start from a fresh database.
+
+If Freemius refuses an activation, for example because every slot is in use or the license does not allow this site, the server log says so with Freemius's error code. It does not report the refusal as a connectivity failure.
 
 ## Telemetry
 
