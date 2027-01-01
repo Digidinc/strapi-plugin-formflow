@@ -59,8 +59,8 @@ export const isLayoutField = (type: string): boolean =>
 export const VALIDATION_RULE_MATRIX: Record<string, readonly string[]> = {
   minLength: ['text', 'textarea', 'password'],
   maxLength: ['text', 'textarea', 'password'],
-  min: ['number'],
-  max: ['number'],
+  min: ['number', 'rating'],
+  max: ['number', 'rating'],
   pattern: ['text', 'phone'],
   email: ['email'],
   url: ['url'],

@@ -270,6 +270,16 @@ export const FieldPreview = ({ field }: FieldPreviewProps) => {
   }
 
   if (field.type === 'rating') {
+    // Mirrors the server: 1–10 by default, a `min` rule of 0 gives a 0–10 NPS
+    // scale, and min/max rules narrow it.
+    const ruleNumber = (type: string) => {
+      const value = field.validation?.find((rule) => rule.type === type)?.value;
+      return value === undefined || value === null || value === '' ? NaN : Number(value);
+    };
+    const min = ruleNumber('min');
+    const max = ruleNumber('max');
+    const low = Number.isFinite(min) ? Math.max(0, Math.ceil(min)) : 1;
+    const high = Number.isFinite(max) ? Math.min(10, Math.floor(max)) : 10;
     return (
       <Field.Root name={field.name} hint={field.description || undefined}>
         <PreviewLabel field={field} />
@@ -282,7 +292,7 @@ export const FieldPreview = ({ field }: FieldPreviewProps) => {
             ))}
           </Flex>
           <Typography variant="pi" textColor="neutral500">
-            1–10 scale
+            {low}–{high} scale
           </Typography>
         </Flex>
         {field.description ? <Field.Hint /> : null}

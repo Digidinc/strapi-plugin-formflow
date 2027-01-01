@@ -32,6 +32,7 @@ const RULES_BY_TYPE: Record<string, string[]> = {
   textarea: ['minLength', 'maxLength'],
   password: ['minLength', 'maxLength', 'pattern'],
   number: ['min', 'max'],
+  rating: ['min', 'max'],
   phone: ['pattern'],
   url: ['pattern'],
   date: ['minDate', 'maxDate'],
@@ -244,7 +245,11 @@ export const ValidationRulesEditor = ({
                     <Field.Root
                       name={`rule-${index}-value`}
                       error={valueError}
-                      hint={RULE_HINTS[rule.type] || undefined}
+                      hint={
+                        fieldType === 'rating' && rule.type === 'min'
+                          ? 'Lowest score allowed (default 1). Set 0 for an NPS 0–10 scale'
+                          : RULE_HINTS[rule.type] || undefined
+                      }
                     >
                       <Field.Label>
                         {formatMessage({

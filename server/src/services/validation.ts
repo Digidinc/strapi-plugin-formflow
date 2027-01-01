@@ -67,6 +67,18 @@ export type { ConditionalRule, UploadedFileMeta };
 export type UploadedFilesMap = Record<string, UploadedFileMeta | UploadedFileMeta[] | undefined>;
 
 /**
+ * Lowest value a `rating` field accepts: 0 when the field has a numeric `min`
+ * rule at or below 0 (NPS), otherwise 1 (the original 1–10 scale).
+ */
+export const ratingScaleFloor = (rules: ValidationRule[] = []): number =>
+  rules.some(
+    (rule) =>
+      rule.type === 'min' && rule.value != null && rule.value !== '' && Number(rule.value) <= 0
+  )
+    ? 0
+    : 1;
+
+/**
  * Validation service for form submissions
  * Validates form submission data against field definitions and validation rules
  * Returns detailed error messages for each field that fails validation
@@ -136,7 +148,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
         }
 
         // Run built-in type-specific validation
-        const typeError = this.validateFieldType(field.type, value);
+        const typeError = this.validateFieldType(field.type, value, field.validation);
         if (typeError) {
           fieldErrors.push(typeError);
         }
@@ -468,9 +480,10 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * Validate field value against built-in type-specific rules
    * @param type - Field type
    * @param value - Value to validate
+   * @param rules - The field's validation rules (only `rating` reads them)
    * @returns Error message if validation fails, null otherwise
    */
-  validateFieldType(type: string, value: unknown): string | null {
+  validateFieldType(type: string, value: unknown, rules: ValidationRule[] = []): string | null {
     switch (type) {
       case 'email': {
         // RFC 5322 simplified email regex
@@ -574,10 +587,12 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
 
       case 'rating': {
-        // Whole-number rating / NPS score on a 1–10 scale.
+        // Whole number on a 1–10 scale. A `min` rule of 0 (or lower) opts the
+        // field into a 0–10 NPS scale; other min/max rules narrow it further.
+        const floor = ratingScaleFloor(rules);
         const n = Number(value);
-        if (!(!isNaN(n) && n >= 1 && n <= 10 && Number.isInteger(n))) {
-          return 'Rating must be a whole number between 1 and 10';
+        if (!(Number.isInteger(n) && n >= floor && n <= 10)) {
+          return `Rating must be a whole number between ${floor} and 10`;
         }
         break;
       }
