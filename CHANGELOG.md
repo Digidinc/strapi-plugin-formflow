@@ -1,5 +1,17 @@
 # @formflowjs/strapi-plugin-formflow
 
+## 1.7.0
+
+### Minor Changes
+
+- c6bb779: Save-and-resume links now expire: a link is valid for 30 days from when the draft was started, by default. Before, the returned `expiresAt` was never enforced, so a token worked forever and its draft (which holds submitter data) was never deleted.
+
+  Set the lifetime with the new `saveResumeExpiryDays` plugin option: a whole number from 1 to 3650. Any other value stops Strapi at startup with a clear error. The expiry is stored on the draft when it is created (a new `expiresAt` column on submissions) and never moves: saves do not extend it, changing the option affects new drafts only, and `expiresAt` in the save response is exactly when the link stops working.
+
+  Loading an expired token returns HTTP `410` with `ResumeTokenExpiredError` and the message "This saved progress has expired. Please start the form again." It still returns `410` after the draft has been deleted, and once a token is expired it stays expired. A save only writes while the draft is still valid. If it cannot write for any reason (the draft expired or was deleted, or the database times out on a lock), or the write only finishes after the draft expired, the save still succeeds: the values go into exactly one new draft with a new token, so nothing typed is lost. The expired draft is left as it is; it keeps answering `410` and the cleanup deletes it. A daily job deletes expired drafts. It is safe when several instances run it at once, and it keeps running after a license lapses. Resaves write through one conditional bulk update, so Document Service middleware and `entry.update` webhooks do not fire for a resave (creating a draft still goes through the Document Service).
+
+  Upgrading: drafts saved by older versions have no `expiresAt`. They get one (their last save plus the window) the first time they are loaded or saved, and the daily cleanup fills in up to 1,000 of them per run, so drafts not saved for more than 30 days stop working and are deleted over the following daily runs. Stop every instance running an older version before starting this one (its first start adds the `expiresAt` column), because older versions ignore `expiresAt`. To roll back, stop every upgraded instance first: starting an older version makes Strapi drop the new column. The expiry is also kept in the draft's metadata, so a rollback and re-upgrade cannot revive an expired token. Tokens issued before this release return `404` instead of `410` once their draft has been deleted. Treat resume tokens as opaque strings. If you enable the `dataRetentionDays` job, it can delete a draft before its `expiresAt` (see the README).
+
 ## 1.6.0
 
 ### Minor Changes
