@@ -111,7 +111,7 @@ export default {
         days > MAX_SAVE_RESUME_EXPIRY_DAYS
       ) {
         throw new Error(
-          `[FormFlow] config "saveResumeExpiryDays" must be a whole number of days from ${MIN_SAVE_RESUME_EXPIRY_DAYS} to ${MAX_SAVE_RESUME_EXPIRY_DAYS} (got ${String(days)}).`
+          `[FormFlow] config "saveResumeExpiryDays" must be a whole number of days from ${MIN_SAVE_RESUME_EXPIRY_DAYS} to ${MAX_SAVE_RESUME_EXPIRY_DAYS} (got ${typeof days === 'string' ? JSON.stringify(days) : String(days)}).`
         );
       }
     }

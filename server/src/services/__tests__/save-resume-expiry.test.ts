@@ -162,12 +162,17 @@ void (async () => {
   assert.equal(MAX_SAVE_RESUME_EXPIRY_DAYS, 3650);
   assert.doesNotThrow(() => config.validator({ saveResumeExpiryDays: 1 }));
   assert.doesNotThrow(() => config.validator({ saveResumeExpiryDays: 3650 }));
-  for (const bad of [0, -1, 1.5, '30', null, NaN, Infinity, 3651, 1e9, Number.MAX_SAFE_INTEGER]) {
+  for (const bad of [0, -1, 1.5, null, NaN, Infinity, 3651, 1e9, Number.MAX_SAFE_INTEGER]) {
     assert.throws(
       () => config.validator({ saveResumeExpiryDays: bad as number }),
       /"saveResumeExpiryDays" must be a whole number of days from 1 to 3650/
     );
   }
+  // A string (e.g. from an env var) is named as a string so the error is clear.
+  assert.throws(
+    () => config.validator({ saveResumeExpiryDays: '30' as unknown as number }),
+    /from 1 to 3650 \(got "30"\)/
+  );
 
   // A new draft gets a timestamped token and an expiry from the stored row time.
   const storedAt = Date.now() - 5_000;
