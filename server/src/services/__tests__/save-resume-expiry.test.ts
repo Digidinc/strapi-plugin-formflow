@@ -235,6 +235,35 @@ void (async () => {
   await assertExpired(load('slow-token'));
   clockOffset = 0;
 
+  // A valid save (B) lands between a late save's read and its write, then the
+  // draft expires: the late write no longer matches (the row changed), so B's
+  // values are kept, nothing is overwritten, and the late save gets exactly
+  // one new draft.
+  const mixedId = addDraft('mixed-token', new Date(Date.now() + 30_000).toISOString());
+  beforeWrite = () => {
+    beforeWrite = null;
+    draft(mixedId).data = { name: 'B' };
+    draft(mixedId).updatedAt = new Date(Date.now() + 1).toISOString();
+    clockOffset += 60_000;
+  };
+  const createdBeforeMixed = created.length;
+  const mixed = await save('mixed-token', { name: 'A (late)' });
+  assert.notEqual(mixed.resumeToken, 'mixed-token');
+  assert.equal(created.length, createdBeforeMixed + 1, 'exactly one replacement');
+  assert.deepEqual(draft(mixedId).data, { name: 'B' }, 'the valid save B is kept');
+  clockOffset = 0;
+
+  // Another save wrote first while the draft is still valid: the write is
+  // retried on a fresh read and keeps the token.
+  const retryId = addDraft('retry-token', at(1));
+  beforeWrite = () => {
+    beforeWrite = null;
+    draft(retryId).updatedAt = new Date(Date.now() + 1).toISOString();
+  };
+  const retried = await save('retry-token', { name: 'after retry' });
+  assert.equal(retried.resumeToken, 'retry-token');
+  assert.deepEqual(draft(retryId).data, { name: 'after retry' });
+
   // A load whose legacy expiry write waits (a row lock) past the expiry: the
   // clock is read after the wait, so it answers 410, like any later load.
   addDraft(

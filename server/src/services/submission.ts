@@ -1371,48 +1371,68 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         // lock timeout) or it lands at or after expiry (it waited on a lock),
         // the save goes into a new draft and token instead of failing.
         const query = strapi.db.query(SUBMISSION_CONTENT_TYPE_UID);
-        let count = 0;
-        let expiresAt: Date | null = null;
-        const writtenAt = new Date();
-        try {
-          expiresAt = await draftExpiresAt(strapi, existing);
-          ({ count } = await query.updateMany({
-            where: { id: existing.id, status: 'draft', expiresAt: { $gt: writtenAt } },
-            data: {
-              data: sanitizedData,
-              metadata: {
-                ...(existing.metadata || {}),
-                resumeToken,
-                updatedAt: writtenAt.toISOString(),
+        let row: typeof existing | null = existing;
+        for (let attempt = 0; row && attempt < 3; attempt++) {
+          let count = 0;
+          let expiresAt: Date;
+          const writtenAt = new Date();
+          try {
+            expiresAt = await draftExpiresAt(strapi, row);
+            ({ count } = await query.updateMany({
+              // Only while still valid, and only if nobody wrote since we read
+              // it, so a write that lands late can be undone exactly.
+              where: {
+                id: row.id,
+                status: 'draft',
+                expiresAt: { $gt: writtenAt },
+                updatedAt: new Date(row.updatedAt ?? 0),
               },
-              updatedAt: writtenAt,
-            },
-          }));
-        } catch (error) {
-          strapi.log.warn(`[FormFlow] Save & resume write failed, starting a new draft: ${error}`);
-        }
-
-        // `writtenAt` was bound before the write could wait on a lock, so decide
-        // with the clock read after it returns.
-        if (count > 0 && expiresAt && Date.now() < expiresAt.getTime()) {
-          return { resumeToken, expiresAt: expiresAt.toISOString() };
-        }
-        if (count > 0) {
-          // The write landed on an expired draft: put its previous values back
-          // (unless a later write replaced ours), then save into one new draft.
-          await query
-            .updateMany({
-              where: { id: existing.id, updatedAt: writtenAt },
               data: {
-                data: existing.data ?? {},
-                // Keep the expiry copy a legacy backfill may just have added.
-                metadata: { ...(existing.metadata ?? {}), expiresAt: expiresAt?.toISOString() },
-                updatedAt: new Date(existing.updatedAt ?? writtenAt),
+                data: sanitizedData,
+                metadata: {
+                  ...(row.metadata || {}),
+                  expiresAt: expiresAt.toISOString(),
+                  resumeToken,
+                  updatedAt: writtenAt.toISOString(),
+                },
+                updatedAt: writtenAt,
               },
-            })
-            .catch((error: unknown) =>
-              strapi.log.warn(`[FormFlow] Could not undo a late save & resume write: ${error}`)
+            }));
+          } catch (error) {
+            strapi.log.warn(
+              `[FormFlow] Save & resume write failed, starting a new draft: ${error}`
             );
+            break;
+          }
+
+          // `writtenAt` was bound before the write could wait on a lock, so
+          // decide with the clock read after it returns.
+          if (count > 0 && Date.now() < expiresAt.getTime()) {
+            return { resumeToken, expiresAt: expiresAt.toISOString() };
+          }
+          if (count > 0) {
+            // It landed on an expired draft: put back the values it replaced
+            // (unless a later write replaced ours), then save into one new draft.
+            await query
+              .updateMany({
+                where: { id: row.id, updatedAt: writtenAt },
+                data: {
+                  data: row.data ?? {},
+                  metadata: { ...(row.metadata ?? {}), expiresAt: expiresAt.toISOString() },
+                  updatedAt: new Date(row.updatedAt ?? 0),
+                },
+              })
+              .catch((error: unknown) =>
+                strapi.log.warn(`[FormFlow] Could not undo a late save & resume write: ${error}`)
+              );
+            break;
+          }
+          // Nothing matched: the draft expired, was deleted, or another save
+          // wrote first. Retry with a fresh read only while it is still valid.
+          row = (await query.findOne({ where: { id: existing.id, status: 'draft' } })) as
+            | typeof existing
+            | null;
+          if (row && Date.now() >= (await draftExpiresAt(strapi, row)).getTime()) row = null;
         }
       }
     }
