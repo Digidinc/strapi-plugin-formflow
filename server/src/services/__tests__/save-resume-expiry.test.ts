@@ -59,7 +59,13 @@ const updates: string[] = [];
 const deleteManyCalls: Array<Record<string, any>> = [];
 let configuredDays: number | undefined = EXPIRY_DAYS;
 /** Hooks that simulate a concurrent cleanup or admin action at precise points. */
-let beforeClaim: (() => void) | null = null;
+let beforeClaim: (() => unknown) | null = null;
+let beforeMark: (() => unknown) | null = null;
+const marks: number[] = [];
+/** Shifts the service's clock (Date.now) to simulate time passing mid-request. */
+const realNow = Date.now;
+let clockOffset = 0;
+Date.now = () => realNow() + clockOffset;
 let beforeDocumentUpdate: (() => void) | null = null;
 /** What the DB reports as the new row's `updatedAt` on create. */
 let createdUpdatedAt: string | undefined;
@@ -105,7 +111,8 @@ const strapi: any = {
   db: {
     query() {
       return {
-        // Emulates the single conditional UPDATE … WHERE id AND status AND updatedAt > cutoff.
+        // Emulates a single conditional UPDATE: WHERE id [AND status] AND updatedAt
+        // > cutoff (claim) | <= cutoff (expired mark) | = exact (re-expire).
         async updateMany({
           where,
           data,
@@ -113,17 +120,25 @@ const strapi: any = {
           where: Record<string, any>;
           data: Record<string, any>;
         }) {
-          beforeClaim?.();
-          const row = drafts.find(
-            (d) =>
-              d.id === where.id &&
-              d.status === where.status &&
-              new Date(d.updatedAt) > where.updatedAt.$gt
-          );
+          const isClaim = Boolean(where.updatedAt?.$gt);
+          await (isClaim ? beforeClaim?.() : beforeMark?.());
+          const row = drafts.find((d) => {
+            if (d.id !== where.id || (where.status && d.status !== where.status)) return false;
+            const at = new Date(d.updatedAt).getTime();
+            const w = where.updatedAt;
+            if (w.$gt) return at > w.$gt.getTime();
+            if (w.$lte) return at <= w.$lte.getTime();
+            return at === w.getTime();
+          });
           if (!row) return { count: 0 };
           row.updatedAt = data.updatedAt.toISOString();
-          claims.push(row.id);
+          if (isClaim) claims.push(row.id);
+          else marks.push(row.id);
           return { count: 1 };
+        },
+        async findOne({ where }: { where: Record<string, any> }) {
+          const row = drafts.find((d) => d.id === where.id && d.status === where.status);
+          return row ? { ...row } : null;
         },
         async deleteMany(params: Record<string, any>) {
           deleteManyCalls.push(params);
@@ -230,6 +245,50 @@ void (async () => {
   assert.notEqual(vanished.resumeToken, 'vanishing-token');
   assert.equal(created.length, createdBefore + 1);
 
+  // Contention: the claim was decided while the draft had life left, then waited
+  // (row lock) past its expiry. A GET in that window answers 410 and marks the
+  // draft, so the claim matches nothing and the token never answers 200 again.
+  const MARGIN = 60_000;
+  const nearExpiry = () =>
+    new Date(Date.now() - EXPIRY_DAYS * DAY_MS + MARGIN + 5_000).toISOString();
+  addDraft(6, 'contended-token', nearExpiry());
+  beforeClaim = async () => {
+    beforeClaim = null;
+    clockOffset += 2 * MARGIN;
+    await assertExpired(service.getPartial(form.slug, 'contended-token'));
+  };
+  const contended = await save('contended-token');
+  assert.notEqual(contended.resumeToken, 'contended-token');
+  await assertExpired(service.getPartial(form.slug, 'contended-token'));
+  assert.equal(draft(6)!.updatedAt, new Date(0).toISOString());
+  clockOffset = 0;
+
+  // Contention with no GET in the window: the claim lands after expiry, the
+  // re-check sees it took >= the margin, re-expires the draft and issues a new
+  // token. The old token answers 410, never 200.
+  addDraft(7, 'stalled-token', nearExpiry());
+  beforeClaim = () => {
+    beforeClaim = null;
+    clockOffset += 2 * MARGIN;
+  };
+  const stalled = await save('stalled-token');
+  assert.notEqual(stalled.resumeToken, 'stalled-token');
+  assert.equal(draft(7)!.updatedAt, new Date(0).toISOString());
+  await assertExpired(service.getPartial(form.slug, 'stalled-token'));
+  clockOffset = 0;
+
+  // The GET's expired mark loses to a concurrent save that just extended the
+  // draft: no 410 is given; the GET answers from the extended row (200).
+  addDraft(8, 'revived-by-save-token', daysAgo(EXPIRY_DAYS + 0.1));
+  draft(8)!.data = { name: 'Still here' };
+  beforeMark = () => {
+    beforeMark = null;
+    draft(8)!.updatedAt = new Date(Date.now()).toISOString();
+  };
+  assert.deepEqual((await service.getPartial(form.slug, 'revived-by-save-token'))?.data, {
+    name: 'Still here',
+  });
+
   // Only the live draft was ever written through the Document Service.
   assert.deepEqual(updates, ['doc-1']);
 
@@ -249,9 +308,12 @@ void (async () => {
   }
   configuredDays = EXPIRY_DAYS;
 
-  // Without plugin config the 30-day default applies (the 11-day draft is live).
+  // Without plugin config the 30-day default applies: an 11-day-old draft is
+  // live. A token that already answered 410 stays 410 even with a longer expiry.
   configuredDays = undefined;
-  assert.ok(await service.getPartial(form.slug, 'expired-token'));
+  addDraft(9, 'eleven-days-token', daysAgo(EXPIRY_DAYS + 1));
+  assert.ok(await service.getPartial(form.slug, 'eleven-days-token'));
+  await assertExpired(service.getPartial(form.slug, 'expired-token'));
   assertAbout((await save()).expiresAt, Date.now() + 30 * DAY_MS);
   configuredDays = EXPIRY_DAYS;
 

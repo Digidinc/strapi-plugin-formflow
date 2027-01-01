@@ -285,6 +285,15 @@ const storedTime = (value: string | Date | undefined, fallback: number): number 
   return Number.isNaN(time) ? fallback : time;
 };
 
+/**
+ * A resave only claims a draft with more than this much life left, and distrusts
+ * a claim that took this long (it may have waited on a row lock past expiry).
+ */
+const CLAIM_MARGIN_MS = 60_000;
+
+/** `updatedAt` written to mark a draft expired; no claim cutoff can match it. */
+const EXPIRED_MARK = new Date(0);
+
 const resumeTokenExpiredError = () => ({
   status: 410,
   name: 'ResumeTokenExpiredError',
@@ -1337,22 +1346,31 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       if (existing) {
         // One conditional UPDATE decides expiry and extends it in the same
-        // statement: it only matches while the draft is still live, so it can
-        // never extend an expired draft and needs no lock or transaction (which
-        // SQLite cannot do without SQLITE_BUSY). If it matches nothing (expired,
-        // or deleted by the cleanup in a race), the save falls through to a new
-        // draft and token instead of failing.
-        const claimedAt = new Date();
+        // statement, with no lock or transaction (which SQLite cannot do
+        // without SQLITE_BUSY). It only matches a draft with more than
+        // CLAIM_MARGIN_MS of life left, so even a claim that waits on row
+        // contention commits before the draft expires, unless it waited that
+        // long, which the re-check below catches. A draft getPartial has
+        // already answered 410 for carries EXPIRED_MARK and can never match.
+        // If nothing matches, the save falls through to a new draft and token.
+        const claimedAt = Date.now();
         const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
           where: {
             id: existing.id,
             status: 'draft',
-            updatedAt: { $gt: new Date(claimedAt.getTime() - expiryMs) },
+            updatedAt: { $gt: new Date(claimedAt - expiryMs + CLAIM_MARGIN_MS) },
           },
-          data: { updatedAt: claimedAt },
+          data: { updatedAt: new Date(claimedAt) },
         });
 
-        if (count > 0) {
+        if (count > 0 && Date.now() - claimedAt >= CLAIM_MARGIN_MS) {
+          // The claim may have committed after the draft expired: re-expire the
+          // row (unless a later save has written since) and use a new draft.
+          await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
+            where: { id: existing.id, updatedAt: new Date(claimedAt) },
+            data: { updatedAt: EXPIRED_MARK },
+          });
+        } else if (count > 0) {
           // The claim just made the draft live for a full window, so the
           // cleanup cannot remove it now. Write the values through the Document
           // Service so lifecycles and middleware run.
@@ -1369,7 +1387,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
           })) as { updatedAt?: string | Date } | null;
 
           if (updated) {
-            const storedAt = storedTime(updated.updatedAt, claimedAt.getTime());
+            const storedAt = storedTime(updated.updatedAt, claimedAt);
             return { resumeToken, expiresAt: new Date(storedAt + expiryMs).toISOString() };
           }
         }
@@ -1441,14 +1459,35 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         form: { documentId: form.documentId },
       },
     })) as unknown as Array<{
+      id: number;
       data: Record<string, unknown>;
       metadata: Record<string, unknown>;
       updatedAt?: string | Date;
     }>;
 
-    const record = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
+    let record = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
     const expiryMs = resumeExpiryMs(strapi);
     const now = Date.now();
+
+    // Enforced here, not only by the cleanup cron, so a token stops working the
+    // moment it expires. Found-but-expired is a 410 so clients can tell it apart.
+    if (record && new Date(record.updatedAt ?? 0).getTime() + expiryMs <= now) {
+      // Record the 410 before answering it: mark the draft expired, but only if
+      // it is still expired (a concurrent save may have just extended it). No
+      // claim can match a marked draft, so this token never answers 200 again.
+      const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
+        where: { id: record.id, status: 'draft', updatedAt: { $lte: new Date(now - expiryMs) } },
+        data: { updatedAt: EXPIRED_MARK },
+      });
+      if (count > 0) {
+        throw resumeTokenExpiredError();
+      }
+      // A concurrent save won (or the draft was just deleted): answer from the
+      // row as it is now. No 410 was given, so a 200 here is consistent.
+      record = (await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).findOne({
+        where: { id: record.id, status: 'draft' },
+      })) as typeof record;
+    }
 
     if (!record) {
       // Fixed rule, independent of the current config: cleanup only purges a
@@ -1463,12 +1502,6 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         throw resumeTokenExpiredError();
       }
       return null;
-    }
-
-    // Enforced here, not only by the cleanup cron, so a token stops working the
-    // moment it expires. Found-but-expired is a 410 so clients can tell it apart.
-    if (new Date(record.updatedAt ?? 0).getTime() + expiryMs <= now) {
-      throw resumeTokenExpiredError();
     }
 
     return { data: record.data, metadata: record.metadata };
