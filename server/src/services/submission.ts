@@ -328,14 +328,15 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     }
 
     // Validate non-file submission data against form field definitions.
-    const validationResult = validationService.validate(visibleFields, visibilityData);
+    const validationResult = validationService.validate(visibleFields, visibilityData, formFields);
 
     // Validate uploaded files (required/maxSize/allowedTypes) BEFORE persisting
     // anything to the media library, so oversize/disallowed files never land.
     const fileValidationResult = validationService.validateFiles(
       visibleFields,
       files,
-      visibilityData
+      visibilityData,
+      formFields
     );
 
     // Merge field-level errors from both passes and reject as one response.

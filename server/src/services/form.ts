@@ -1,6 +1,7 @@
 import type { Core } from '@strapi/strapi';
 import { v4 as uuidv4 } from 'uuid';
 import { recordFormPublished } from '../utils/telemetry-record';
+import { validationRuleList } from '../utils/validation-rules';
 
 /**
  * Field type definition for the form builder
@@ -11,6 +12,12 @@ export interface FieldType {
   icon: string;
   category: 'basic' | 'choice' | 'datetime' | 'advanced' | 'layout';
   tier: 'free' | 'pro' | 'business';
+  /**
+   * Builder preset: a catalog entry that creates a field of `type` with preset
+   * settings (e.g. `nps` = a rating field on a 0–10 scale). The stored field is
+   * a plain `type` field; the preset only picks its initial validation rules.
+   */
+  preset?: 'nps';
 }
 
 /**
@@ -562,11 +569,14 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
           order: field.order,
           width: field.width,
           conditional: field.conditional,
-          validation: (field.validation || []).map((v) => ({
-            type: v.type,
-            value: v.value,
-            message: v.message,
-          })),
+          // Legacy forms may store `validation: null` or null rule entries.
+          validation: validationRuleList<FormField['validation'][number]>(field.validation).map(
+            (v) => ({
+              type: v.type,
+              value: v.value,
+              message: v.message,
+            })
+          ),
         };
       }),
       settings: {
@@ -706,7 +716,15 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
         category: 'advanced',
         tier: 'pro',
       },
-      { type: 'rating', label: 'Rating / NPS', icon: 'star', category: 'advanced', tier: 'pro' },
+      { type: 'rating', label: 'Rating', icon: 'star', category: 'advanced', tier: 'pro' },
+      {
+        type: 'rating',
+        preset: 'nps',
+        label: 'NPS (0–10)',
+        icon: 'star',
+        category: 'advanced',
+        tier: 'pro',
+      },
       {
         type: 'address',
         label: 'Address + Map',

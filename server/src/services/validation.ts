@@ -1,9 +1,12 @@
 import type { Core } from '@strapi/strapi';
 import {
   isLayoutField,
-  isFieldVisible,
   isEmptyValue,
   partitionFieldsByVisibility,
+  parseRatingNumber,
+  ratingValueError,
+  validationRuleList,
+  visibilityChecker,
   validateUploadedFile,
   type ConditionalRule,
   type UploadedFileMeta,
@@ -75,16 +78,21 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
   /**
    * Validate form submission data against field definitions
    *
-   * Conditional checks here are intentionally flat. Full-submission callers
-   * must first pass fields through `partitionFieldsByVisibility`; `submit()`
-   * does so, while `validateSubset()` resolves the graph before calling this
-   * method with the visible subset.
-   * @param fields - Array of form field definitions
+   * A field is skipped as hidden exactly when `partitionFieldsByVisibility`
+   * over `allFields` hides it, so visibility and validation always agree.
+   * Pass the full form as `allFields` when `fields` is a subset.
+   * @param fields - Array of form field definitions to validate
    * @param data - Submission data to validate
+   * @param allFields - Full form field list used to resolve visibility
    * @returns ValidationResult with valid flag and error messages by field name
    */
-  validate(fields: ValidatableField[], data: Record<string, unknown>): ValidationResult {
+  validate(
+    fields: ValidatableField[],
+    data: Record<string, unknown>,
+    allFields: ValidatableField[] = fields
+  ): ValidationResult {
     const errors: Record<string, string[]> = {};
+    const isVisible = visibilityChecker(allFields, data);
 
     for (const field of fields) {
       // Skip layout fields (heading, paragraph, divider)
@@ -102,7 +110,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       // Skip fields that are hidden by their conditional rule. A hidden field
       // is not displayed to the user, so it must not enforce 'required' or any
       // validation rule against (typically empty) submitted data.
-      if (!isFieldVisible(field.conditional, data)) {
+      if (!isVisible(field)) {
         continue;
       }
 
@@ -127,8 +135,10 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       // Only run further validation if we have a non-empty value
       if (!this.isEmpty(value)) {
-        // Run custom validation rules
-        for (const rule of field.validation || []) {
+        // Run custom validation rules. A rating's min/max rules define its
+        // scale, which the type check below enforces (custom messages kept).
+        for (const rule of validationRuleList<ValidationRule>(field.validation)) {
+          if (field.type === 'rating' && (rule.type === 'min' || rule.type === 'max')) continue;
           const error = this.runValidationRule(rule, value, field, data);
           if (error) {
             fieldErrors.push(error);
@@ -136,7 +146,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
         }
 
         // Run built-in type-specific validation
-        const typeError = this.validateFieldType(field.type, value);
+        const typeError = this.validateFieldType(field.type, value, field.validation);
         if (typeError) {
           fieldErrors.push(typeError);
         }
@@ -196,15 +206,15 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
     );
 
     // Reuse the exact full-form per-field validation on the visible subset.
-    return this.validate(subset, data);
+    return this.validate(subset, data, fields);
   },
 
   /**
    * Validate uploaded files against the form's `file` field definitions.
    *
-   * Conditional checks here are intentionally flat. Full-submission callers
-   * must first pass fields through `partitionFieldsByVisibility`; `submit()`
-   * does so. Step validation defers file fields and does not call this method.
+   * Hidden fields are skipped exactly as `partitionFieldsByVisibility` over
+   * `allFields` resolves them (see {@link validate}). Step validation defers
+   * file fields and does not call this method.
    *
    * Runs BEFORE the files are uploaded to the media library, so oversize or
    * disallowed files are rejected without ever being persisted. Enforces:
@@ -217,14 +227,17 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param fields - Array of form field definitions
    * @param files - Uploaded files keyed by field name (from the multipart parser)
    * @param data - The non-file submission data (used for conditional visibility)
+   * @param allFields - Full form field list used to resolve visibility
    * @returns ValidationResult with valid flag and error messages by field name
    */
   validateFiles(
     fields: ValidatableField[],
     files: UploadedFilesMap,
-    data: Record<string, unknown> = {}
+    data: Record<string, unknown> = {},
+    allFields: ValidatableField[] = fields
   ): ValidationResult {
     const errors: Record<string, string[]> = {};
+    const isVisible = visibilityChecker(allFields, data);
 
     for (const field of fields) {
       if (field.type !== 'file') {
@@ -233,7 +246,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       // A file field hidden by its conditional rule is not shown to the user and
       // therefore must not enforce required/size/type constraints.
-      if (!isFieldVisible(field.conditional, data)) {
+      if (!isVisible(field)) {
         continue;
       }
 
@@ -259,7 +272,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       // Validate each uploaded file against the field's size/type rules.
       for (const file of fileList) {
-        fieldErrors.push(...validateUploadedFile(file, field.validation || []));
+        fieldErrors.push(...validateUploadedFile(file, validationRuleList(field.validation)));
       }
 
       if (fieldErrors.length > 0) {
@@ -468,9 +481,10 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * Validate field value against built-in type-specific rules
    * @param type - Field type
    * @param value - Value to validate
+   * @param rules - The field's validation rules (only `rating` reads them)
    * @returns Error message if validation fails, null otherwise
    */
-  validateFieldType(type: string, value: unknown): string | null {
+  validateFieldType(type: string, value: unknown, rules?: unknown): string | null {
     switch (type) {
       case 'email': {
         // RFC 5322 simplified email regex
@@ -574,10 +588,10 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
 
       case 'rating': {
-        // Whole-number rating / NPS score on a 1–10 scale.
-        const n = Number(value);
-        if (!(!isNaN(n) && n >= 1 && n <= 10 && Number.isInteger(n))) {
-          return 'Rating must be a whole number between 1 and 10';
+        // Whole number on the field's scale (see ratingScale / ratingValueError).
+        const ratingError = ratingValueError(value, rules);
+        if (ratingError) {
+          return ratingError;
         }
         break;
       }
@@ -784,7 +798,9 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
 
       case 'rating': {
-        return coerceNumber(value);
+        // Keep an unanswered rating missing: only an explicit whole number is
+        // stored, so '' (untouched) or junk never becomes a 0 score.
+        return parseRatingNumber(value);
       }
 
       case 'address': {

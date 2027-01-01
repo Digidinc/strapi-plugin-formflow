@@ -15,6 +15,7 @@ import {
   type OldForm,
 } from '../utils/form-entitlements';
 import { recordGateHit } from '../utils/telemetry-record';
+import { ratingEmptyScaleError, ratingScaleConfigError } from '../utils/validation-rules';
 
 export type { NewFormData, OldForm };
 
@@ -295,6 +296,10 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
     if (hasFields(data) && hasDuplicateProvidedFieldIds(data.fields as FormField[])) {
       return duplicateFieldIdsResponse(ctx);
     }
+    const ratingError = hasFields(data) ? ratingScaleConfigError(data.fields) : null;
+    if (ratingError) {
+      return formPayloadValidationResponse(ctx, ratingError);
+    }
 
     const newData = data as NewFormData;
     const conditionalIssues = hasFields(data)
@@ -365,8 +370,16 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
       if (hasFields(data) && hasDuplicateProvidedFieldIds(data.fields as FormField[])) {
         return duplicateFieldIdsResponse(ctx);
       }
-
       const oldForm = existing as OldForm;
+      // Only new or changed rating rules are checked, so an older form with a
+      // decimal bound stays saveable (the runtime still enforces that bound).
+      const ratingError = hasFields(data)
+        ? ratingScaleConfigError(data.fields, oldForm.fields)
+        : null;
+      if (ratingError) {
+        return formPayloadValidationResponse(ctx, ratingError);
+      }
+
       const newData = data as NewFormData;
       const conditionalIssues = hasFields(data)
         ? newConditionalConfigIssues(
@@ -459,6 +472,12 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
         hasDuplicateProvidedFieldIds(proposedDuplicate.fields as FormField[])
       ) {
         return duplicateFieldIdsResponse(ctx);
+      }
+      const emptyScaleError = hasFields(proposedDuplicate)
+        ? ratingEmptyScaleError(proposedDuplicate.fields)
+        : null;
+      if (emptyScaleError) {
+        return formPayloadValidationResponse(ctx, emptyScaleError);
       }
       const newData = proposedDuplicate as NewFormData;
       const conditionalIssues = hasFields(proposedDuplicate)

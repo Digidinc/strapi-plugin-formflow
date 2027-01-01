@@ -17,6 +17,7 @@ import { useIntl } from 'react-intl';
 
 import { getTranslation } from '../../utils/getTranslation';
 import type { ValidationRule } from '../../utils/api';
+import { parseRatingNumber, ratingScale } from '../../utils/rating-scale';
 
 export interface ValidationRulesEditorProps {
   fieldType: string;
@@ -32,6 +33,7 @@ const RULES_BY_TYPE: Record<string, string[]> = {
   textarea: ['minLength', 'maxLength'],
   password: ['minLength', 'maxLength', 'pattern'],
   number: ['min', 'max'],
+  rating: ['min', 'max'],
   phone: ['pattern'],
   url: ['pattern'],
   date: ['minDate', 'maxDate'],
@@ -115,7 +117,21 @@ const NUMERIC_RULES = [
  * Validates a single rule's value and returns an error message string (or
  * `false` when valid, the shape Field.Root expects).
  */
-const getRuleValueError = (rule: ValidationRule): string | false => {
+const getRuleValueError = (
+  rule: ValidationRule,
+  fieldType: string,
+  rules: ValidationRule[]
+): string | false => {
+  // Rating bounds are whole numbers on a non-empty scale (the server rejects
+  // an empty scale when the form is saved).
+  if (fieldType === 'rating' && (rule.type === 'min' || rule.type === 'max')) {
+    if (rule.value === undefined || rule.value === null || rule.value === '') return false;
+    if (parseRatingNumber(rule.value) === null) return 'Value must be a whole number';
+    const scale = ratingScale(rules);
+    if (scale.min > scale.max) return 'Minimum cannot be greater than maximum';
+    return false;
+  }
+
   // Regex pattern rules must compile.
   if (rule.type === 'pattern') {
     const pattern = typeof rule.value === 'string' ? rule.value : '';
@@ -219,7 +235,7 @@ export const ValidationRulesEditor = ({
         {rules.length > 0 && (
           <Flex direction="column" gap={3} marginBottom={3} alignItems="stretch">
             {rules.map((rule, index) => {
-              const valueError = getRuleValueError(rule);
+              const valueError = getRuleValueError(rule, fieldType, rules);
               return (
                 <Box key={`${rule.type}-${index}`} padding={3} background="neutral100" hasRadius>
                   <Flex justifyContent="space-between" alignItems="flex-start" marginBottom={3}>
@@ -244,7 +260,11 @@ export const ValidationRulesEditor = ({
                     <Field.Root
                       name={`rule-${index}-value`}
                       error={valueError}
-                      hint={RULE_HINTS[rule.type] || undefined}
+                      hint={
+                        fieldType === 'rating' && rule.type === 'min'
+                          ? 'Lowest score allowed (default 1). Set 0 for an NPS 0–10 scale'
+                          : RULE_HINTS[rule.type] || undefined
+                      }
                     >
                       <Field.Label>
                         {formatMessage({

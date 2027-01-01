@@ -21,6 +21,7 @@ import { v4 as uuidv4 } from 'uuid';
 import styled from 'styled-components';
 
 import { getTranslation } from '../../utils/getTranslation';
+import { presetValidation } from '../../utils/rating-scale';
 import { useFieldTypes } from '../../hooks';
 import { FieldTypeSelector } from './FieldTypeSelector';
 import { FieldEditor } from './FieldEditor';
@@ -48,16 +49,16 @@ export interface FormBuilderProps {
 /**
  * Creates a new field with default values based on the field type
  */
-const createNewField = (type: string, order: number): FormField => {
+const createNewField = (type: string, order: number, preset?: string): FormField => {
   const baseField: FormField = {
     id: uuidv4(),
     type,
     name: `field_${Date.now()}`,
-    label: getDefaultLabel(type),
+    label: preset === 'nps' ? 'How likely are you to recommend us?' : getDefaultLabel(type),
     placeholder: '',
     description: '',
     required: false,
-    validation: [],
+    validation: presetValidation(type, preset),
     order,
     width: 'full',
   };
@@ -213,8 +214,8 @@ export const FormBuilder = ({ fields, onChange, settings, onSettingsChange }: Fo
   const handleSelectorClose = useCallback(() => setIsSelectorOpen(false), []);
 
   const handleFieldTypeSelect = useCallback(
-    (type: string) => {
-      const newField = createNewField(type, fields.length);
+    (type: string, preset?: string) => {
+      const newField = createNewField(type, fields.length, preset);
       newField.name = makeUniqueName(
         newField.name,
         fields.map((f) => f.name)

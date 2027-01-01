@@ -731,6 +731,8 @@ export interface FieldType {
   category: FieldTypeCategory;
   /** Licensing tier required to use this field type. Absent/undefined = free. */
   tier?: 'free' | 'pro' | 'business';
+  /** Builder preset creating a `type` field with preset rules (e.g. `nps`). */
+  preset?: string;
 }
 
 /**

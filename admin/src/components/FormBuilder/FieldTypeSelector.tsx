@@ -33,7 +33,7 @@ import type { FieldType } from '../../utils/api';
 export interface FieldTypeSelectorProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelect: (type: string) => void;
+  onSelect: (type: string, preset?: string) => void;
   fieldTypes: FieldType[];
   isLoading?: boolean;
 }
@@ -171,7 +171,9 @@ export const FieldTypeSelector = ({
 
   const typeLabel = (fieldType: FieldType) =>
     formatMessage({
-      id: getTranslation(`fieldType.${fieldType.type}`),
+      id: getTranslation(
+        `fieldType.${fieldType.type}${fieldType.preset ? `.${fieldType.preset}` : ''}`
+      ),
       defaultMessage: fieldType.label,
     });
 
@@ -215,7 +217,7 @@ export const FieldTypeSelector = ({
     }
     if (fieldAccess !== 'entitled') return;
 
-    onSelect(fieldType.type);
+    onSelect(fieldType.type, fieldType.preset);
     setSearch('');
     onClose();
   };
@@ -314,7 +316,7 @@ export const FieldTypeSelector = ({
 
                           return (
                             <Grid.Item
-                              key={fieldType.type}
+                              key={`${fieldType.type}:${fieldType.preset ?? ''}`}
                               col={4}
                               xs={6}
                               direction="column"
