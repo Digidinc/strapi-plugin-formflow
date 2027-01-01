@@ -10,6 +10,7 @@ import {
   mapTier,
   mapTierFromName,
   toUid,
+  toSiteUrl,
   morFetch,
   parseDate,
   ENDPOINT_BASE,
@@ -163,6 +164,40 @@ test('activate sends a hyphen-free uid and the license key', async () => {
   assert.equal(sent.license_key, 'K');
 });
 
+test('toSiteUrl keeps real http(s) site URLs and drops bind addresses and junk', () => {
+  assert.equal(toSiteUrl('https://cms.example.com'), 'https://cms.example.com');
+  assert.equal(toSiteUrl('http://localhost:1337'), 'http://localhost:1337');
+  assert.equal(toSiteUrl('https://staging.example.com/cms'), 'https://staging.example.com/cms');
+  // Strapi's fallback when server.url is unset outside development: not a site.
+  assert.equal(toSiteUrl('http://0.0.0.0:1337'), undefined);
+  assert.equal(toSiteUrl('http://[::]:1337'), undefined);
+  assert.equal(toSiteUrl('/api'), undefined);
+  assert.equal(toSiteUrl('ftp://example.com'), undefined);
+  assert.equal(toSiteUrl(''), undefined);
+  assert.equal(toSiteUrl(undefined), undefined);
+});
+
+test('activate sends the site URL so Freemius can apply its localhost/staging rules', async () => {
+  const bodies: any[] = [];
+  globalThis.fetch = (async (_u: any, init: any) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ install_id: '1', license_plan_name: 'Pro' }), {
+      status: 200,
+    });
+  }) as any;
+  await activate({
+    licenseKey: 'K',
+    instanceName: INSTANCE_NAME,
+    siteUrl: 'http://localhost:1337',
+  });
+  await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME, siteUrl: 'http://0.0.0.0:1337' });
+  await activate({ licenseKey: 'K', instanceName: INSTANCE_NAME });
+  assert.equal(bodies[0].url, 'http://localhost:1337');
+  // No usable URL: `url` is omitted entirely, exactly as before this change.
+  assert.equal('url' in bodies[1], false);
+  assert.equal('url' in bodies[2], false);
+});
+
 test('activate recovers install id from license_activated error', async () => {
   globalThis.fetch = (async () =>
     new Response(
@@ -226,7 +261,7 @@ test('validate active → valid + tier from plan_id', async () => {
     new Response(
       JSON.stringify({
         plan_id: FREEMIUS_BUSINESS_PLAN_ID,
-        expiration: '2027-01-01 00:00:00',
+        expiration: '2099-01-01 00:00:00',
         is_cancelled: false,
       }),
       { status: 200 }
@@ -236,7 +271,7 @@ test('validate active → valid + tier from plan_id', async () => {
     {
       valid: true,
       tier: 'business',
-      validUntil: parseDate('2027-01-01 00:00:00'),
+      validUntil: parseDate('2099-01-01 00:00:00'),
       status: 'active',
     }
   );
@@ -264,7 +299,7 @@ test('validate cancelled → hard-expire', async () => {
     new Response(
       JSON.stringify({
         plan_id: FREEMIUS_PRO_PLAN_ID,
-        expiration: '2027-01-01 00:00:00',
+        expiration: '2099-01-01 00:00:00',
         is_cancelled: true,
       }),
       { status: 200 }
@@ -378,7 +413,7 @@ test('deactivate swallows a connectivity failure', async () => {
 
 test('validate unknown plan_id fails closed to free', async () => {
   globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ plan_id: '999999', expiration: '2027-01-01 00:00:00' }), {
+    new Response(JSON.stringify({ plan_id: '999999', expiration: '2099-01-01 00:00:00' }), {
       status: 200,
     })) as any;
   const r = await validate({ licenseKey: 'K', instanceId: '555', instanceName: INSTANCE_NAME });

@@ -187,6 +187,10 @@ export function createLicenseService(
       const result = await dependencies.activate({
         licenseKey,
         instanceName: await resolveInstanceName(),
+        // The server origin is the licensed install (the admin may be hosted
+        // elsewhere). Set `server.url` to the public URL so Freemius sees the
+        // real domain; see "Site URL and activations" in the README.
+        siteUrl: strapi.config.get<string>('server.absoluteUrl'),
       });
       if (result) {
         _instanceId = result.instanceId;

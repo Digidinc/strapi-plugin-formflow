@@ -70,6 +70,7 @@ function inMemoryStrapi(
           const currentLicenseKey = typeof licenseKey === 'function' ? licenseKey() : licenseKey;
           return currentLicenseKey ? { license: { key: currentLicenseKey } } : {};
         }
+        if (key === 'server.absoluteUrl') return 'https://staging.example.com';
         return fallback;
       },
     },
@@ -121,6 +122,24 @@ void (async () => {
     assert.equal(fresh.limit('telegramConnections'), 2);
     assert.equal(fresh.can('conditionalLogic'), true);
     assert.equal(JSON.stringify(fresh.snapshot()).includes(freshKey), false);
+
+    let activatedWithSiteUrl: string | undefined;
+    const siteUrlService = create(
+      'raw-site-url-key',
+      dependencies({
+        activate: async (params) => {
+          activatedWithSiteUrl = params.siteUrl;
+          return { instanceId: 'site-url-instance', tier: 'pro', validUntil: null };
+        },
+      })
+    );
+    await siteUrlService.init();
+    await siteUrlService.whenReady();
+    assert.equal(
+      activatedWithSiteUrl,
+      'https://staging.example.com',
+      'activation forwards Strapi server.absoluteUrl as the Freemius site URL'
+    );
 
     const unavailable = create(
       'raw-unavailable-license-key',

@@ -116,6 +116,19 @@ module.exports = () => ({
 
 Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default.
 
+### Site URL and license activations
+
+When a paid license key activates, FormFlow sends Strapi's server URL (`server.absoluteUrl`) to the licensing service (Freemius) as the site URL. Freemius uses that domain to recognize local, staging and development sites, such as `localhost`, `*.local`, `*.test`, `dev.*` and `staging.*`, and does not count them against your activation quota. Set `url` in `config/server.js` to each environment's public URL so the real domain is reported:
+
+```js
+// config/server.js
+module.exports = ({ env }) => ({
+  url: env('PUBLIC_URL', ''), // e.g. https://cms.example.com or https://staging.example.com
+});
+```
+
+In development, Strapi already reports `http://localhost:<port>`. If no public URL is set and Strapi only knows a bind address such as `0.0.0.0`, FormFlow sends no site URL, and that activation counts as a regular site. The URL is sent only when the key activates (once per install); routine license checks do not send it.
+
 ## Telemetry
 
 FormFlow sends opt-out, anonymous usage telemetry to help prioritize maintenance. It reports version and environment details plus coarse installation and feature-use facts; it does not send form content, field labels, URLs, email addresses, submissions, or secrets. Disable it with:

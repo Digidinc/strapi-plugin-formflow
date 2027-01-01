@@ -17,6 +17,8 @@ const ACTIVATE_TIMEOUT_MS = 15_000;
 export interface MorActivateParams {
   licenseKey: string;
   instanceName: string;
+  /** Strapi's `server.absoluteUrl`; filtered through {@link toSiteUrl} before it is sent. */
+  siteUrl?: string;
 }
 
 export interface MorActivateResult {
@@ -76,6 +78,28 @@ export const ENDPOINT_BASE = 'https://api.freemius.com/v1';
 export function toUid(instanceName: string): string | null {
   const uid = instanceName.replace(/-/g, '').toLowerCase();
   return /^[0-9a-f]{32}$/.test(uid) ? uid : null;
+}
+
+/**
+ * The Freemius activation `url` ("Site's homepage URL"). Freemius matches its
+ * localhost/staging/dev rules (`localhost`, `*.local`, `*.test`, `staging.*`, …) against
+ * this domain, so without it every local or staging boot takes a paid slot.
+ *
+ * Returns `undefined` — omit `url`, the pre-fix behaviour — unless the value is an
+ * http(s) URL with a real host. Strapi builds `server.absoluteUrl` from the bind
+ * address when `server.url` is unset, so outside development it can be
+ * `http://0.0.0.0:1337`: that names no site, and must not be passed off as one.
+ */
+export function toSiteUrl(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const { protocol, hostname } = new URL(value);
+    if (protocol !== 'http:' && protocol !== 'https:') return undefined;
+    if (hostname === '0.0.0.0' || hostname === '[::]') return undefined;
+    return value;
+  } catch {
+    return undefined;
+  }
 }
 
 const PLAN_TIER: Record<string, Tier> = {
@@ -231,7 +255,7 @@ export async function activate(params: MorActivateParams): Promise<MorActivateRe
     `${ENDPOINT_BASE}/products/${FREEMIUS_PRODUCT_ID}/licenses/activate.json`,
     {
       method: 'POST',
-      body: { uid, license_key: params.licenseKey, title: uid },
+      body: { uid, license_key: params.licenseKey, title: uid, url: toSiteUrl(params.siteUrl) },
       timeoutMs: ACTIVATE_TIMEOUT_MS,
     }
   );
