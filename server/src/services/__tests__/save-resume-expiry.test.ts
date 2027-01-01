@@ -181,6 +181,7 @@ void (async () => {
   const fresh = await save();
   assert.match(fresh.resumeToken, /^[0-9a-z]+\.[0-9a-f]{64}$/);
   assert.equal(created[0].expiresAt.toISOString(), fresh.expiresAt);
+  assert.equal(created[0].metadata.expiresAt, fresh.expiresAt, 'a copy is kept in metadata');
   assertAbout(fresh.expiresAt, Date.now() + EXPIRY_DAYS * DAY_MS);
 
   // A live token: the values are written, the token is kept, and the expiry
@@ -295,6 +296,13 @@ void (async () => {
   };
   await assertExpired(load('legacy-race'));
   assert.equal(draft(legacyRaceId).expiresAt, firstValue);
+  // The column is empty (an older version restarted and Strapi dropped it) and
+  // an older version just resaved the draft (recent updatedAt): the fixed expiry
+  // kept in metadata wins over updatedAt, so the expired token stays expired.
+  const droppedId = addDraft('dropped-column', null, at(0));
+  draft(droppedId).metadata.expiresAt = at(-2);
+  await assertExpired(load('dropped-column'));
+  assert.equal(draft(droppedId).expiresAt, draft(droppedId).metadata.expiresAt);
   // The legacy expiry write fails: the request still answers (no 500).
   addDraft('legacy-locked', null, at(-5));
   beforeWrite = () => {

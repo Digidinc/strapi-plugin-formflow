@@ -280,17 +280,27 @@ type DraftRow = {
   id: number;
   updatedAt?: string | Date | null;
   expiresAt?: string | Date | null;
+  metadata?: Record<string, unknown> | null;
 };
 
 /**
- * The draft's fixed expiry. Drafts saved before expiry existed have no
- * `expiresAt`; they get `updatedAt` + the window once, the first time they are
- * touched (only if still unset, so concurrent requests agree). If that write
- * fails, the computed value is used for this request and written next time.
+ * The draft's fixed expiry. The `expiresAt` column can be empty for a draft an
+ * older plugin version saved, or if an older version was restarted and Strapi
+ * dropped the column (it syncs the schema on boot). The value is then taken
+ * from `metadata.expiresAt`, which this version also stores and older versions
+ * keep on resave, or, for drafts an older version created, `updatedAt` + the
+ * window. It is written once (only if still unset, so concurrent requests
+ * agree). If that write fails, the value is used for this request and written
+ * on the next touch.
  */
 const draftExpiresAt = async (strapi: Core.Strapi, row: DraftRow): Promise<Date> => {
   if (row.expiresAt) return new Date(row.expiresAt);
-  const expiresAt = new Date(new Date(row.updatedAt ?? 0).getTime() + resumeExpiryMs(strapi));
+  const fromMetadata = Date.parse(String(row.metadata?.expiresAt ?? ''));
+  const expiresAt = new Date(
+    Number.isNaN(fromMetadata)
+      ? new Date(row.updatedAt ?? 0).getTime() + resumeExpiryMs(strapi)
+      : fromMetadata
+  );
   try {
     const query = strapi.db.query(SUBMISSION_CONTENT_TYPE_UID);
     const { count } = await query.updateMany({
@@ -1391,6 +1401,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
           ...metadata,
           resumeToken: newToken,
           formVersion: form.updatedAt,
+          // Copy that survives an older version dropping the column (see draftExpiresAt).
+          expiresAt: expiresAt.toISOString(),
         },
         status: 'draft' as SubmissionStatus,
         expiresAt,
@@ -1485,7 +1497,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // shortcut: backfills up to 1000 legacy drafts per run; later runs (and
     // getPartial/savePartial on touch) handle the rest.
     const legacy = (await query.findMany({
-      select: ['id', 'updatedAt', 'expiresAt'],
+      select: ['id', 'updatedAt', 'expiresAt', 'metadata'],
       where: { status: 'draft', expiresAt: { $null: true } },
       limit: 1000,
     })) as DraftRow[];
