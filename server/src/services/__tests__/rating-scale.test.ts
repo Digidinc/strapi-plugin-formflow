@@ -668,19 +668,25 @@ const run = async () => {
   assert.match(duplicateResult.error.message, /empty scale/);
   assert.equal(duplicated, false);
 
-  // --- (5) numeric `contains` behaves the same for JSON numbers and multipart strings ---
+  // --- `contains` keeps its released semantics (number targets never match) ---
+  // The plugin and SDK ship independently, so this must not change here: a new
+  // plugin paired with an old SDK (or the reverse) would disagree on which
+  // follow-ups are visible.
   const containsZero = { field: 'score', operator: 'contains' as const, value: '0' };
-  assert.equal(evaluateConditional(containsZero, { score: 10 }), true);
+  assert.equal(evaluateConditional(containsZero, { score: 10 }), false);
   assert.equal(evaluateConditional(containsZero, { score: '10' }), true);
-  assert.equal(evaluateConditional(containsZero, { score: 5 }), false);
   const containsFollowUp = { ...requiredWhy, conditional: containsZero };
-  for (const score of [10, '10']) {
-    assert.deepEqual(
-      validation.validate([{ id: 'f-score', ...nps() }, containsFollowUp], { score }).errors.why,
-      ['Why? is required'],
-      `contains follow-up enforced for ${JSON.stringify(score)}`
-    );
-  }
+  assert.equal(
+    validation.validate([{ id: 'f-score', ...nps() }, containsFollowUp], { score: 10 }).errors.why,
+    undefined,
+    'JSON number: follow-up hidden, as released'
+  );
+  assert.deepEqual(
+    validation.validate([{ id: 'f-score', ...nps() }, containsFollowUp], { score: '10' }).errors
+      .why,
+    ['Why? is required'],
+    'string: follow-up shown and enforced, as released'
+  );
 
   console.log('rating-scale tests passed');
 };

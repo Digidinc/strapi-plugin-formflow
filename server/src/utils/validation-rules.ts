@@ -440,10 +440,8 @@ export const evaluateConditional = (
       if (Array.isArray(target)) {
         return target.map((v) => String(v)).includes(needle);
       }
-      // Numbers match like the strings multipart sends, so JSON and
-      // multipart submissions of the same answer agree.
-      if (typeof target === 'string' || typeof target === 'number') {
-        return String(target).includes(needle);
+      if (typeof target === 'string') {
+        return target.includes(needle);
       }
       return false;
     }
