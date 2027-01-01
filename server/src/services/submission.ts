@@ -1483,10 +1483,14 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         throw resumeTokenExpiredError();
       }
       // A concurrent save won (or the draft was just deleted): answer from the
-      // row as it is now. No 410 was given, so a 200 here is consistent.
+      // row as it is now. If that row is expired again, only a stalled claim's
+      // re-expire (EXPIRED_MARK) can have done it, so a 410 is consistent.
       record = (await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).findOne({
         where: { id: record.id, status: 'draft' },
       })) as typeof record;
+      if (record && new Date(record.updatedAt ?? 0).getTime() + expiryMs <= now) {
+        throw resumeTokenExpiredError();
+      }
     }
 
     if (!record) {

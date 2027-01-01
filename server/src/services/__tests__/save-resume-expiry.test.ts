@@ -61,6 +61,7 @@ let configuredDays: number | undefined = EXPIRY_DAYS;
 /** Hooks that simulate a concurrent cleanup or admin action at precise points. */
 let beforeClaim: (() => unknown) | null = null;
 let beforeMark: (() => unknown) | null = null;
+let beforeReRead: (() => unknown) | null = null;
 const marks: number[] = [];
 /** Shifts the service's clock (Date.now) to simulate time passing mid-request. */
 const realNow = Date.now;
@@ -137,6 +138,7 @@ const strapi: any = {
           return { count: 1 };
         },
         async findOne({ where }: { where: Record<string, any> }) {
+          await beforeReRead?.();
           const row = drafts.find((d) => d.id === where.id && d.status === where.status);
           return row ? { ...row } : null;
         },
@@ -288,6 +290,19 @@ void (async () => {
   assert.deepEqual((await service.getPartial(form.slug, 'revived-by-save-token'))?.data, {
     name: 'Still here',
   });
+
+  // The mark loses to a stalled claim that then re-expires the draft before the
+  // GET re-reads it: the GET answers 410 (the row is marked), not 200.
+  addDraft(10, 'reexpired-token', daysAgo(EXPIRY_DAYS + 0.1));
+  beforeMark = () => {
+    beforeMark = null;
+    draft(10)!.updatedAt = new Date(Date.now()).toISOString();
+  };
+  beforeReRead = () => {
+    beforeReRead = null;
+    draft(10)!.updatedAt = new Date(0).toISOString();
+  };
+  await assertExpired(service.getPartial(form.slug, 'reexpired-token'));
 
   // Only the live draft was ever written through the Document Service.
   assert.deepEqual(updates, ['doc-1']);
