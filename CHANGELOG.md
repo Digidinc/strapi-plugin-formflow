@@ -1,5 +1,38 @@
 # @formflowjs/strapi-plugin-formflow
 
+## 1.6.0
+
+### Minor Changes
+
+- 430cc34: Add an NPS (0–10) preset to the form builder's field picker.
+
+  It creates a rating field on a 0–10 scale, and the builder preview shows each score. The generic Rating field, and every existing rating field, keep the 1–10 scale.
+
+### Patch Changes
+
+- 430cc34: Required fields shown by conditional logic are now always validated, and hidden ones never are.
+
+  Validation decides which fields are hidden with the same logic as the submission, so a rule on a rating of 0 matches `0`, `'0'` and `'00'` alike.
+
+- c53b874: Send the site's origin when activating a license, so Freemius can recognize local and staging installs.
+
+  License activation now sends Freemius the origin (scheme, host and port) of the install's public URL. It never sends a path, query string, fragment or credentials. The URL is taken from an absolute `server.url`, or from the `http://localhost:<port>` URL Strapi reports in development. It is never derived from a bind address or container hostname; in that case no URL is sent, as before. Freemius's own rules decide which domains count against the activation quota.
+
+  When Freemius refuses an activation (slots used up, or a site the license does not allow), the log now reports the refusal and its code instead of "validation unreachable". Installs that are already activated keep their existing activation. See "Site URL and license activations" in the README.
+
+- 430cc34: Forms whose fields store `validation: null` or empty rule entries no longer break submission validation or the public form schema.
+- 430cc34: Every min and max rule on a rating field now applies, the strictest one wins, and each rule's custom error message is shown.
+
+  Bounds saved by older versions (for example `5.5` or `'5e0'`) are still enforced and never widened. Saving a form with a new or changed rating bound that is not a whole number, or with an empty scale (minimum above maximum), is rejected with a clear message, and duplicating a form with an empty rating scale is refused.
+
+- 430cc34: An unanswered rating is now stored as empty (`null`) instead of 0, in submissions and in save-and-resume drafts.
+
+  A resumed draft with a required rating left blank now asks for an answer instead of passing as a 0 score. Drafts saved before this release may still contain a 0 for an untouched rating.
+
+- 430cc34: Rating fields now accept a score of 0 when their scale includes it, and `required` treats 0 as an answer.
+
+  Set a rating field's Minimum Value rule to 0 (as the NPS preset does) to use a 0–10 scale. Values outside the scale, decimals, booleans, arrays and blanks are rejected.
+
 ## 1.5.0
 
 ### Minor Changes
