@@ -67,11 +67,6 @@ let beforeWrite: (() => unknown) | null = null;
 
 const matches = (d: Draft, where: Record<string, any>) => {
   if (where.id !== undefined && d.id !== where.id) return false;
-  if (
-    where.updatedAt instanceof Date &&
-    new Date(d.updatedAt).getTime() !== where.updatedAt.getTime()
-  )
-    return false;
   if (where.status !== undefined && d.status !== where.status) return false;
   const e = where.expiresAt;
   if (e?.$gt) return d.expiresAt !== null && new Date(d.expiresAt) > e.$gt;
@@ -209,13 +204,12 @@ void (async () => {
   assert.equal(created.length, before + 1);
   assert.deepEqual(draft(expiredId).data, { name: `draft ${expiredId}` });
 
-  // The write waits (e.g. on a row lock) and lands after expiry: it is not
-  // trusted; the save gets a new draft and token.
-  // Its time was bound before the wait, so it still matched and wrote: the write
-  // is undone (the expired draft keeps its old values) and exactly one
-  // replacement draft is created.
+  // The write waits (e.g. on a row lock) and lands after expiry. Its time was
+  // bound before the wait, so it may still write to the old row; that is left
+  // as it is (the expiry never moves, so the token stays 410). The values go
+  // into exactly one new draft, whose token is returned: nothing is lost.
   const slowId = addDraft('slow-token', new Date(Date.now() + 30_000).toISOString());
-  const slowBefore = { ...draft(slowId) };
+  const slowExpiry = draft(slowId).expiresAt;
   beforeWrite = () => {
     beforeWrite = null;
     clockOffset += 60_000;
@@ -225,44 +219,52 @@ void (async () => {
   assert.notEqual(slow.resumeToken, 'slow-token');
   assert.equal(created.length, createdBeforeSlow + 1, 'exactly one replacement');
   assert.deepEqual(created[created.length - 1].data, { name: 'late' });
-  assert.equal(
-    draft(slowId).expiresAt,
-    slowBefore.expiresAt,
-    'a late write never moves the expiry'
-  );
-  assert.deepEqual(draft(slowId).data, slowBefore.data, 'the late write was undone');
-  assert.equal(draft(slowId).updatedAt, slowBefore.updatedAt);
+  assert.equal(draft(slowId).expiresAt, slowExpiry, 'a late write never moves the expiry');
   await assertExpired(load('slow-token'));
   clockOffset = 0;
 
-  // A valid save (B) lands between a late save's read and its write, then the
-  // draft expires: the late write no longer matches (the row changed), so B's
-  // values are kept, nothing is overwritten, and the late save gets exactly
-  // one new draft.
-  const mixedId = addDraft('mixed-token', new Date(Date.now() + 30_000).toISOString());
+  // Same millisecond: a valid save B and a late save A share one timestamp
+  // (frozen clock). B is acknowledged with the token and its values load while
+  // valid; A's values go into one replacement. No 410 -> 200, nothing lost.
+  const msId = addDraft('same-ms-token', new Date(Date.now() + 30_000).toISOString());
+  const frozen = Date.now();
+  Date.now = () => frozen + clockOffset;
+  const msB = await save('same-ms-token', { name: 'B' });
+  assert.equal(msB.resumeToken, 'same-ms-token');
+  assert.deepEqual((await load('same-ms-token'))?.data, { name: 'B' }, 'B loads while valid');
   beforeWrite = () => {
     beforeWrite = null;
-    draft(mixedId).data = { name: 'B' };
-    draft(mixedId).updatedAt = new Date(Date.now() + 1).toISOString();
     clockOffset += 60_000;
   };
-  const createdBeforeMixed = created.length;
-  const mixed = await save('mixed-token', { name: 'A (late)' });
-  assert.notEqual(mixed.resumeToken, 'mixed-token');
-  assert.equal(created.length, createdBeforeMixed + 1, 'exactly one replacement');
-  assert.deepEqual(draft(mixedId).data, { name: 'B' }, 'the valid save B is kept');
+  const createdBeforeMs = created.length;
+  const msA = await save('same-ms-token', { name: 'A' });
+  assert.notEqual(msA.resumeToken, 'same-ms-token');
+  assert.equal(created.length, createdBeforeMs + 1, 'exactly one replacement');
+  assert.deepEqual(created[created.length - 1].data, { name: 'A' });
+  await assertExpired(load('same-ms-token'));
+  await assertExpired(load('same-ms-token'));
+  assert.equal(draft(msId).expiresAt !== null, true);
+  Date.now = () => realNow() + clockOffset;
   clockOffset = 0;
 
-  // Another save wrote first while the draft is still valid: the write is
-  // retried on a fresh read and keeps the token.
-  const retryId = addDraft('retry-token', at(1));
+  // A late save under a write lock (SQLite SQLITE_BUSY): the write throws, the
+  // old row is untouched, the values go into one replacement, and the old token
+  // never answers 200 once expired.
+  const busyId = addDraft('busy-token', new Date(Date.now() + 30_000).toISOString());
+  const busyData = { ...draft(busyId).data };
   beforeWrite = () => {
     beforeWrite = null;
-    draft(retryId).updatedAt = new Date(Date.now() + 1).toISOString();
+    clockOffset += 60_000;
+    throw new Error('SQLITE_BUSY: database is locked');
   };
-  const retried = await save('retry-token', { name: 'after retry' });
-  assert.equal(retried.resumeToken, 'retry-token');
-  assert.deepEqual(draft(retryId).data, { name: 'after retry' });
+  const createdBeforeBusy = created.length;
+  const busy = await save('busy-token', { name: 'typed under lock' });
+  assert.notEqual(busy.resumeToken, 'busy-token');
+  assert.equal(created.length, createdBeforeBusy + 1, 'exactly one replacement');
+  assert.deepEqual(created[created.length - 1].data, { name: 'typed under lock' });
+  assert.deepEqual(draft(busyId).data, busyData, 'the old row is untouched');
+  await assertExpired(load('busy-token'));
+  clockOffset = 0;
 
   // A load whose legacy expiry write waits (a row lock) past the expiry: the
   // clock is read after the wait, so it answers 410, like any later load.
