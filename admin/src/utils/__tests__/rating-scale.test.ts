@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+
+import * as server from '../../../../server/src/utils/validation-rules';
+import { parseRatingNumber, presetValidation, ratingScale } from '../rating-scale';
+
+// The admin copy must parse values and compute scales exactly like the server.
+const values: unknown[] = [
+  0,
+  '0',
+  ' 7 ',
+  '00',
+  '-0',
+  2.5,
+  '2.5',
+  '',
+  ' ',
+  'abc',
+  false,
+  true,
+  [0],
+  null,
+  undefined,
+  {},
+  1e21,
+  Infinity,
+];
+for (const value of values) {
+  assert.equal(parseRatingNumber(value), server.parseRatingNumber(value), `parse ${String(value)}`);
+}
+const ruleSets: unknown[] = [
+  undefined,
+  null,
+  [],
+  [null],
+  [{ type: 'min', value: 0 }],
+  [{ type: 'min', value: '' }],
+  [{ type: 'min', value: false }],
+  [
+    { type: 'min', value: -3 },
+    { type: 'max', value: 20 },
+  ],
+  [
+    { type: 'min', value: 7 },
+    { type: 'max', value: '3' },
+  ],
+  [{ type: 'max', value: 5 }],
+];
+for (const rules of ruleSets) {
+  assert.deepEqual(ratingScale(rules), server.ratingScale(rules), JSON.stringify(rules));
+}
+
+// NPS preset = 0–10; a generic rating field gets no rules and stays 1–10.
+assert.deepEqual(ratingScale(presetValidation('rating', 'nps')), { min: 0, max: 10 });
+assert.deepEqual(presetValidation('rating'), []);
+assert.deepEqual(ratingScale(presetValidation('rating')), { min: 1, max: 10 });
+assert.deepEqual(presetValidation('number', 'nps'), []);
+assert.equal(
+  server.ratingScaleConfigError([
+    { type: 'rating', name: 'nps', validation: presetValidation('rating', 'nps') },
+  ]),
+  null
+);
+
+console.log('admin rating-scale tests passed');

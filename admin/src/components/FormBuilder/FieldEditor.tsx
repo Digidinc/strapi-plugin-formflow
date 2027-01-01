@@ -448,7 +448,7 @@ export const FieldEditor = ({ field, allFields, isOpen, onChange, onClose }: Fie
                 {/* Validation Rules Editor */}
                 <ValidationRulesEditor
                   fieldType={field.type}
-                  rules={field.validation || []}
+                  rules={(field.validation || []).filter(Boolean)}
                   onChange={(validation) => onChange({ validation })}
                 />
               </>

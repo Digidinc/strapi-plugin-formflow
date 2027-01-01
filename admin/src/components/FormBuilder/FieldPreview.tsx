@@ -17,6 +17,7 @@ import {
 } from '@strapi/design-system';
 
 import type { FormField } from '../../utils/api';
+import { ratingScale } from '../../utils/rating-scale';
 
 /**
  * Props for {@link FieldPreview}. Exported because the component is consumed by
@@ -202,8 +203,8 @@ export const FieldPreview = ({ field }: FieldPreviewProps) => {
   // configured constraints (accepted types / max size) so the builder can see
   // how the field will behave for end users.
   if (field.type === 'file') {
-    const allowedTypesRule = (field.validation || []).find((r) => r.type === 'allowedTypes');
-    const maxSizeRule = (field.validation || []).find((r) => r.type === 'maxSize');
+    const allowedTypesRule = (field.validation || []).find((r) => r?.type === 'allowedTypes');
+    const maxSizeRule = (field.validation || []).find((r) => r?.type === 'maxSize');
     const accept =
       typeof allowedTypesRule?.value === 'string' && allowedTypesRule.value.trim()
         ? allowedTypesRule.value
@@ -270,16 +271,8 @@ export const FieldPreview = ({ field }: FieldPreviewProps) => {
   }
 
   if (field.type === 'rating') {
-    // Mirrors the server: 1–10 by default, a `min` rule of 0 gives a 0–10 NPS
-    // scale, and min/max rules narrow it.
-    const ruleNumber = (type: string) => {
-      const value = field.validation?.find((rule) => rule.type === type)?.value;
-      return value === undefined || value === null || value === '' ? NaN : Number(value);
-    };
-    const min = ruleNumber('min');
-    const max = ruleNumber('max');
-    const low = Number.isFinite(min) ? Math.max(0, Math.ceil(min)) : 1;
-    const high = Number.isFinite(max) ? Math.min(10, Math.floor(max)) : 10;
+    // Same scale as the server: 1–10 by default, NPS preset 0–10.
+    const { min: low, max: high } = ratingScale(field.validation);
     return (
       <Field.Root name={field.name} hint={field.description || undefined}>
         <PreviewLabel field={field} />

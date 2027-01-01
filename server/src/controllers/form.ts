@@ -15,6 +15,7 @@ import {
   type OldForm,
 } from '../utils/form-entitlements';
 import { recordGateHit } from '../utils/telemetry-record';
+import { ratingScaleConfigError } from '../utils/validation-rules';
 
 export type { NewFormData, OldForm };
 
@@ -295,6 +296,10 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
     if (hasFields(data) && hasDuplicateProvidedFieldIds(data.fields as FormField[])) {
       return duplicateFieldIdsResponse(ctx);
     }
+    const ratingError = hasFields(data) ? ratingScaleConfigError(data.fields) : null;
+    if (ratingError) {
+      return formPayloadValidationResponse(ctx, ratingError);
+    }
 
     const newData = data as NewFormData;
     const conditionalIssues = hasFields(data)
@@ -364,6 +369,10 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
       if (hasFields(data) && hasDuplicateProvidedFieldIds(data.fields as FormField[])) {
         return duplicateFieldIdsResponse(ctx);
+      }
+      const ratingError = hasFields(data) ? ratingScaleConfigError(data.fields) : null;
+      if (ratingError) {
+        return formPayloadValidationResponse(ctx, ratingError);
       }
 
       const oldForm = existing as OldForm;
@@ -459,6 +468,12 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
         hasDuplicateProvidedFieldIds(proposedDuplicate.fields as FormField[])
       ) {
         return duplicateFieldIdsResponse(ctx);
+      }
+      const ratingError = hasFields(proposedDuplicate)
+        ? ratingScaleConfigError(proposedDuplicate.fields)
+        : null;
+      if (ratingError) {
+        return formPayloadValidationResponse(ctx, ratingError);
       }
       const newData = proposedDuplicate as NewFormData;
       const conditionalIssues = hasFields(proposedDuplicate)

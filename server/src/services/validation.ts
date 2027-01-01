@@ -4,6 +4,9 @@ import {
   isFieldVisible,
   isEmptyValue,
   partitionFieldsByVisibility,
+  parseRatingNumber,
+  ratingScale,
+  validationRuleList,
   validateUploadedFile,
   type ConditionalRule,
   type UploadedFileMeta,
@@ -67,18 +70,6 @@ export type { ConditionalRule, UploadedFileMeta };
 export type UploadedFilesMap = Record<string, UploadedFileMeta | UploadedFileMeta[] | undefined>;
 
 /**
- * Lowest value a `rating` field accepts: 0 when the field has a numeric `min`
- * rule at or below 0 (NPS), otherwise 1 (the original 1–10 scale).
- */
-export const ratingScaleFloor = (rules: ValidationRule[] = []): number =>
-  rules.some(
-    (rule) =>
-      rule.type === 'min' && rule.value != null && rule.value !== '' && Number(rule.value) <= 0
-  )
-    ? 0
-    : 1;
-
-/**
  * Validation service for form submissions
  * Validates form submission data against field definitions and validation rules
  * Returns detailed error messages for each field that fails validation
@@ -139,8 +130,10 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       // Only run further validation if we have a non-empty value
       if (!this.isEmpty(value)) {
-        // Run custom validation rules
-        for (const rule of field.validation || []) {
+        // Run custom validation rules. A rating's min/max rules define its
+        // scale, which the type check below enforces with parsed bounds.
+        for (const rule of validationRuleList<ValidationRule>(field.validation)) {
+          if (field.type === 'rating' && (rule.type === 'min' || rule.type === 'max')) continue;
           const error = this.runValidationRule(rule, value, field, data);
           if (error) {
             fieldErrors.push(error);
@@ -271,7 +264,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       // Validate each uploaded file against the field's size/type rules.
       for (const file of fileList) {
-        fieldErrors.push(...validateUploadedFile(file, field.validation || []));
+        fieldErrors.push(...validateUploadedFile(file, validationRuleList(field.validation)));
       }
 
       if (fieldErrors.length > 0) {
@@ -483,7 +476,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param rules - The field's validation rules (only `rating` reads them)
    * @returns Error message if validation fails, null otherwise
    */
-  validateFieldType(type: string, value: unknown, rules: ValidationRule[] = []): string | null {
+  validateFieldType(type: string, value: unknown, rules?: unknown): string | null {
     switch (type) {
       case 'email': {
         // RFC 5322 simplified email regex
@@ -587,12 +580,12 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
 
       case 'rating': {
-        // Whole number on a 1–10 scale. A `min` rule of 0 (or lower) opts the
-        // field into a 0–10 NPS scale; other min/max rules narrow it further.
-        const floor = ratingScaleFloor(rules);
-        const n = Number(value);
-        if (!(Number.isInteger(n) && n >= floor && n <= 10)) {
-          return `Rating must be a whole number between ${floor} and 10`;
+        // Whole number on the field's scale: 1–10 by default, 0–10 for NPS
+        // (min rule of 0), narrowed by min/max rules. See ratingScale().
+        const scale = ratingScale(rules);
+        const n = parseRatingNumber(value);
+        if (n === null || n < scale.min || n > scale.max) {
+          return `Rating must be a whole number between ${scale.min} and ${scale.max}`;
         }
         break;
       }
@@ -799,7 +792,9 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
 
       case 'rating': {
-        return coerceNumber(value);
+        // Keep an unanswered rating missing: only an explicit whole number is
+        // stored, so '' (untouched) or junk never becomes a 0 score.
+        return parseRatingNumber(value);
       }
 
       case 'address': {
