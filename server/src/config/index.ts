@@ -16,6 +16,10 @@
  *   submissions whose `createdAt` is older than `now - dataRetentionDays`. The
  *   default of 0 disables retention entirely (submissions are kept forever and
  *   no cron job is registered).
+ *
+ * `saveResumeExpiryDays` (default 30) is how long a save & resume token keeps
+ * working after the draft was last saved. Expired tokens are rejected and a
+ * daily cron deletes expired drafts.
  */
 export interface FormFlowConfig {
   recaptcha: {
@@ -34,6 +38,11 @@ export interface FormFlowConfig {
    * `0` (default) disables auto-deletion; submissions are kept indefinitely.
    */
   dataRetentionDays: number;
+  /**
+   * Days a save & resume token stays valid after its draft was last saved.
+   * Default `30`. Must be a positive integer.
+   */
+  saveResumeExpiryDays: number;
   license: {
     /**
      * License key obtained from the FormFlow store after purchase.
@@ -57,6 +66,7 @@ export default {
     // Privacy defaults: both OFF so nothing changes for existing forms.
     anonymizeIp: false,
     dataRetentionDays: 0,
+    saveResumeExpiryDays: 30,
     license: {
       key: process.env.FORMFLOW_LICENSE_KEY ?? '',
     },
@@ -77,6 +87,13 @@ export default {
         throw new Error(
           '[FormFlow] config "dataRetentionDays" must be a non-negative integer (0 disables auto-deletion).'
         );
+      }
+    }
+
+    if (config.saveResumeExpiryDays !== undefined) {
+      const days = config.saveResumeExpiryDays;
+      if (typeof days !== 'number' || !Number.isInteger(days) || days < 1) {
+        throw new Error('[FormFlow] config "saveResumeExpiryDays" must be a positive integer.');
       }
     }
 

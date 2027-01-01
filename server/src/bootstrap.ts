@@ -16,6 +16,12 @@ export const LICENSE_CRON_NAME = 'formflowLicenseRefresh';
  */
 export const TELEMETRY_CRON_NAME = 'formflowTelemetryHeartbeat';
 
+/**
+ * Named cron task that deletes expired save & resume drafts daily. The name is
+ * reused in destroy.ts to remove the job on plugin teardown.
+ */
+export const RESUME_DRAFT_CLEANUP_CRON_NAME = 'formflowResumeDraftCleanup';
+
 const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
   // Start the rate-limit store cleanup timer. Its lifecycle is tied to the
   // Strapi instance and is cleared in the destroy hook.
@@ -107,6 +113,33 @@ const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
     }
   } catch (error) {
     strapi.log.debug('[FormFlow] Failed to register the telemetry heartbeat cron:', error);
+  }
+
+  // Save & resume: delete expired drafts daily at 03:00. Not license-gated, so
+  // drafts (which hold submitter data) are still purged after a license lapses.
+  try {
+    if (strapi.cron && typeof strapi.cron.add === 'function') {
+      strapi.cron.add({
+        [RESUME_DRAFT_CLEANUP_CRON_NAME]: {
+          options: '0 3 * * *',
+          async task() {
+            try {
+              const deleted = await strapi
+                .plugin('formflow')
+                .service('submission')
+                .deleteExpiredDrafts();
+              if (deleted > 0) {
+                strapi.log.info(`[FormFlow] Deleted ${deleted} expired save & resume draft(s).`);
+              }
+            } catch (error) {
+              strapi.log.error('[FormFlow] Expired draft cleanup failed:', error);
+            }
+          },
+        },
+      });
+    }
+  } catch (error) {
+    strapi.log.error('[FormFlow] Failed to register the expired draft cleanup cron:', error);
   }
 };
 

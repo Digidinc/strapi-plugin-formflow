@@ -85,7 +85,7 @@ All public endpoints are under `/api/formflow` and are unauthenticated by defaul
 
 - `GET /api/formflow/forms/:slug` — fetch a sanitized public schema, optionally with a `locale`.
 - `POST /api/formflow/forms/:slug/submit` — submit JSON or multipart form data.
-- `POST /api/formflow/forms/:slug/partial` and `GET /api/formflow/forms/:slug/partial/:resumeToken` — save and resume a partial submission.
+- `POST /api/formflow/forms/:slug/partial` and `GET /api/formflow/forms/:slug/partial/:resumeToken` — save and resume a partial submission. A resume token expires `saveResumeExpiryDays` (default 30) after the draft was last saved; loading an expired token returns HTTP `410` with `ResumeTokenExpiredError`, and saving with one starts a new draft with a new token.
 - `POST /api/formflow/forms/:slug/analytics/start` — record a form-start event for the headless SDKs.
 
 Server-only values, including CAPTCHA secret keys, are not exposed in the public schema.
@@ -109,12 +109,13 @@ module.exports = () => ({
       },
       anonymizeIp: false,
       dataRetentionDays: 0,
+      saveResumeExpiryDays: 30,
     },
   },
 });
 ```
 
-Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default.
+Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default. `saveResumeExpiryDays` sets how many days a save-and-resume token keeps working after the draft was last saved (each save restarts the clock); a daily job deletes expired drafts, including after a license lapses.
 
 ### Site URL and license activations
 

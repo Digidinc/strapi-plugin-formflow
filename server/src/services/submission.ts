@@ -149,8 +149,9 @@ export interface StepValidationResult {
 
 /**
  * Result of persisting a partial (save & resume) submission. The `resumeToken`
- * is the opaque key the client stores and replays to resume; `expiresAt` is an
- * ISO timestamp 7 days out, advisory for the frontend.
+ * is the opaque key the client stores and replays to resume; `expiresAt` is the
+ * ISO timestamp after which the token stops working unless the draft is saved
+ * again (see `saveResumeExpiryDays`).
  */
 export interface PartialSubmissionResult {
   resumeToken: string;
@@ -238,6 +239,23 @@ const withDefaultDraftExclusion = (
     return filters;
   }
   return { ...filters, status: { $ne: 'draft' } };
+};
+
+/**
+ * Days a save & resume draft stays resumable after it was last saved, used when
+ * the plugin config does not set `saveResumeExpiryDays`.
+ */
+export const DEFAULT_SAVE_RESUME_EXPIRY_DAYS = 30;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Lifetime of a save & resume draft in milliseconds. A draft expires this long
+ * after its row was last written (`updatedAt`), so every save slides the expiry.
+ */
+const resumeExpiryMs = (strapi: Core.Strapi): number => {
+  const config = strapi.config.get(PLUGIN_CONFIG_ID, {}) as { saveResumeExpiryDays?: number };
+  return (Number(config?.saveResumeExpiryDays) || DEFAULT_SAVE_RESUME_EXPIRY_DAYS) * DAY_MS;
 };
 
 /**
@@ -1215,8 +1233,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param slug - Form slug identifier
    * @param partialData - Raw, possibly-incomplete submission data (keyed by name)
    * @param metadata - Client metadata (IP, user agent, etc.)
-   * @param resumeToken - When provided, updates the matching existing draft
-   * @returns The resume token and an ISO expiry 7 days out
+   * @param resumeToken - When provided, updates the matching live draft. An
+   *   unknown or expired token starts a new draft with a new token instead.
+   * @returns The resume token and its ISO expiry (`saveResumeExpiryDays` out)
    * @throws { status: 402 } when the license is not entitled
    * @throws Error if the form is not found or inactive
    */
@@ -1260,17 +1279,20 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Partial data is incomplete by definition: sanitize (strip unknown fields,
     // coerce types) but do NOT validate, upload files, or trigger hooks.
     const sanitizedData = validationService.sanitize(form.fields || [], draftData);
+    const expiryMs = resumeExpiryMs(strapi);
 
     // Resume an existing draft when a token is replayed, otherwise create a new one.
     if (resumeToken) {
       // The token lives inside the `metadata` JSON column. Querying JSON sub-keys
       // is not portable across DB connectors, so filter by the relational/enum
       // columns (form + draft status) and match the token in memory. Drafts per
-      // form are bounded, so this stays cheap.
+      // form are bounded by expiry, so this stays cheap. Expired drafts are
+      // excluded so an old token can never be revived by saving again.
       const drafts = (await strapi.documents(SUBMISSION_CONTENT_TYPE_UID).findMany({
         filters: {
           status: 'draft',
           form: { documentId: form.documentId },
+          updatedAt: { $gt: new Date(Date.now() - expiryMs).toISOString() },
         },
       })) as unknown as Array<{ documentId: string; metadata?: Record<string, unknown> }>;
 
@@ -1291,7 +1313,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
         return {
           resumeToken,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          expiresAt: new Date(Date.now() + expiryMs).toISOString(),
         };
       }
     }
@@ -1313,7 +1335,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
     return {
       resumeToken: newToken,
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + expiryMs).toISOString(),
     };
   },
 
@@ -1322,12 +1344,14 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    *
    * Save & resume is a Pro feature: throws a typed 402 when unentitled (the
    * public controller maps it to HTTP 402). Returns `null` when no draft matches
-   * the token (the controller maps that to a 404).
+   * the token (the controller maps that to a 404), and throws a typed 410 when
+   * the draft has outlived `saveResumeExpiryDays` since it was last saved.
    *
    * @param slug - Form slug identifier
    * @param resumeToken - The token returned by {@link savePartial}
    * @returns The stored partial data + metadata, or null if no draft matches
    * @throws { status: 402 } when the license is not entitled
+   * @throws { status: 410 } when the token has expired
    * @throws Error if the form is not found
    */
   async getPartial(slug: string, resumeToken: string): Promise<PartialSubmissionData | null> {
@@ -1356,6 +1380,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     })) as unknown as Array<{
       data: Record<string, unknown>;
       metadata: Record<string, unknown>;
+      updatedAt?: string | Date;
     }>;
 
     const record = drafts.find((d) => d.metadata?.resumeToken === resumeToken);
@@ -1364,7 +1389,35 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       return null;
     }
 
+    // Enforced here, not only by the cleanup cron, so a token stops working the
+    // moment it expires. Found-but-expired is a 410 so clients can tell it apart.
+    if (new Date(record.updatedAt ?? 0).getTime() + resumeExpiryMs(strapi) <= Date.now()) {
+      throw {
+        status: 410,
+        name: 'ResumeTokenExpiredError',
+        message: 'This saved progress has expired. Please start the form again.',
+      };
+    }
+
     return { data: record.data, metadata: record.metadata };
+  },
+
+  /**
+   * Delete save & resume drafts that have expired (not saved again within
+   * `saveResumeExpiryDays`). Runs from a daily cron that is not license-gated, so
+   * drafts are still cleaned up after a Pro license lapses.
+   *
+   * A single set-based DELETE is idempotent, so it is safe when every instance
+   * of a multi-node deployment runs the cron at the same time.
+   *
+   * @returns The number of drafts deleted
+   */
+  async deleteExpiredDrafts(): Promise<number> {
+    const cutoff = new Date(Date.now() - resumeExpiryMs(strapi));
+    const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).deleteMany({
+      where: { status: 'draft', updatedAt: { $lt: cutoff } },
+    });
+    return count;
   },
 });
 
