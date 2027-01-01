@@ -1354,22 +1354,34 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         // already answered 410 for carries EXPIRED_MARK and can never match.
         // If nothing matches, the save falls through to a new draft and token.
         const claimedAt = Date.now();
-        const { count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
-          where: {
-            id: existing.id,
-            status: 'draft',
-            updatedAt: { $gt: new Date(claimedAt - expiryMs + CLAIM_MARGIN_MS) },
-          },
-          data: { updatedAt: new Date(claimedAt) },
-        });
+        let count = 0;
+        try {
+          ({ count } = await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
+            where: {
+              id: existing.id,
+              status: 'draft',
+              updatedAt: { $gt: new Date(claimedAt - expiryMs + CLAIM_MARGIN_MS) },
+            },
+            data: { updatedAt: new Date(claimedAt) },
+          }));
+        } catch (error) {
+          // e.g. a MySQL lock wait timeout: the claim did not apply, so keep the
+          // old draft as it is and save into a new one rather than failing.
+          strapi.log.warn(`[FormFlow] Save & resume claim failed, starting a new draft: ${error}`);
+        }
 
         if (count > 0 && Date.now() - claimedAt >= CLAIM_MARGIN_MS) {
           // The claim may have committed after the draft expired: re-expire the
           // row (unless a later save has written since) and use a new draft.
-          await strapi.db.query(SUBMISSION_CONTENT_TYPE_UID).updateMany({
-            where: { id: existing.id, updatedAt: new Date(claimedAt) },
-            data: { updatedAt: EXPIRED_MARK },
-          });
+          await strapi.db
+            .query(SUBMISSION_CONTENT_TYPE_UID)
+            .updateMany({
+              where: { id: existing.id, updatedAt: new Date(claimedAt) },
+              data: { updatedAt: EXPIRED_MARK },
+            })
+            .catch((error: unknown) =>
+              strapi.log.warn(`[FormFlow] Save & resume re-expire failed: ${error}`)
+            );
         } else if (count > 0) {
           // The claim just made the draft live for a full window, so the
           // cleanup cannot remove it now. Write the values through the Document

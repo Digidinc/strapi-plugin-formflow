@@ -63,6 +63,7 @@ let beforeClaim: (() => unknown) | null = null;
 let beforeMark: (() => unknown) | null = null;
 let beforeReRead: (() => unknown) | null = null;
 const marks: number[] = [];
+const warnings: string[] = [];
 /** Shifts the service's clock (Date.now) to simulate time passing mid-request. */
 const realNow = Date.now;
 let clockOffset = 0;
@@ -154,7 +155,7 @@ const strapi: any = {
       return configuredDays === undefined ? defaultValue : { saveResumeExpiryDays: configuredDays };
     },
   },
-  log: { error() {} },
+  log: { error() {}, warn: (message: string) => warnings.push(message) },
 };
 
 const service = submissionService({ strapi });
@@ -290,6 +291,19 @@ void (async () => {
   assert.deepEqual((await service.getPartial(form.slug, 'revived-by-save-token'))?.data, {
     name: 'Still here',
   });
+
+  // The claim itself fails (e.g. a MySQL lock wait timeout): the save does not
+  // fail (no 500); it saves into a new draft and the old one is untouched.
+  addDraft(11, 'lock-timeout-token', daysAgo(1));
+  const beforeTimeout = draft(11)!.updatedAt;
+  beforeClaim = () => {
+    beforeClaim = null;
+    throw new Error('Lock wait timeout exceeded; try restarting transaction');
+  };
+  const timedOut = await save('lock-timeout-token');
+  assert.notEqual(timedOut.resumeToken, 'lock-timeout-token');
+  assert.equal(draft(11)!.updatedAt, beforeTimeout);
+  assert.match(warnings.join('\n'), /claim failed, starting a new draft: .*Lock wait timeout/);
 
   // The mark loses to a stalled claim that then re-expires the draft before the
   // GET re-reads it: the GET answers 410 (the row is marked), not 200.
