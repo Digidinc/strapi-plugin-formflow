@@ -59,7 +59,8 @@ function dependencies(overrides: Partial<LicenseDependencies> = {}): LicenseDepe
 
 function inMemoryStrapi(
   licenseKey: string | (() => string) = '',
-  seed: Record<string, unknown> = {}
+  seed: Record<string, unknown> = {},
+  { config = {}, warnings = [] }: { config?: Record<string, unknown>; warnings?: string[] } = {}
 ) {
   const values = new Map<string, unknown>(Object.entries(seed));
 
@@ -70,7 +71,7 @@ function inMemoryStrapi(
           const currentLicenseKey = typeof licenseKey === 'function' ? licenseKey() : licenseKey;
           return currentLicenseKey ? { license: { key: currentLicenseKey } } : {};
         }
-        return fallback;
+        return key in config ? config[key] : fallback;
       },
     },
     store() {
@@ -88,7 +89,9 @@ function inMemoryStrapi(
     },
     log: {
       info(..._args: unknown[]) {},
-      warn(..._args: unknown[]) {},
+      warn(...args: unknown[]) {
+        warnings.push(args.map(String).join(' '));
+      },
     },
   };
 
@@ -121,6 +124,85 @@ void (async () => {
     assert.equal(fresh.limit('telegramConnections'), 2);
     assert.equal(fresh.can('conditionalLogic'), true);
     assert.equal(JSON.stringify(fresh.snapshot()).includes(freshKey), false);
+
+    // Site URL sent on activation: only an explicit absolute server.url, or the
+    // localhost URL Strapi derives in development — never a bind/container host.
+    const siteUrlFor = async (config: Record<string, unknown>) => {
+      let sent: string | undefined = 'not-called';
+      const service = createLicenseService(
+        inMemoryStrapi('raw-site-url-key', {}, { config }),
+        dependencies({
+          activate: async (params) => {
+            sent = params.siteUrl;
+            return { instanceId: 'site-url-instance', tier: 'pro', validUntil: null };
+          },
+        })
+      );
+      services.push(service);
+      await service.init();
+      await service.whenReady();
+      return sent;
+    };
+    assert.equal(
+      await siteUrlFor({
+        environment: 'production',
+        'server.url': 'https://staging.example.com',
+        'server.absoluteUrl': 'https://staging.example.com',
+      }),
+      'https://staging.example.com'
+    );
+    assert.equal(
+      await siteUrlFor({
+        environment: 'development',
+        'server.url': '',
+        'server.absoluteUrl': 'http://localhost:1337',
+      }),
+      'http://localhost:1337'
+    );
+    for (const derived of ['http://strapi:1337', 'http://127.0.0.1:1337', 'http://0.0.0.0:1337']) {
+      assert.equal(
+        await siteUrlFor({
+          environment: 'production',
+          'server.url': '',
+          'server.absoluteUrl': derived,
+        }),
+        undefined,
+        `a host-derived ${derived} must not be reported as the site`
+      );
+    }
+    assert.equal(
+      await siteUrlFor({
+        environment: 'development',
+        'server.url': '/cms',
+        'server.absoluteUrl': 'http://192.168.1.5:1337/cms',
+      }),
+      undefined,
+      'only the localhost URL Strapi derives in development is trusted'
+    );
+
+    // A refused activation is reported as a refusal, not as a connectivity failure.
+    const refusalWarnings: string[] = [];
+    const refused = createLicenseService(
+      inMemoryStrapi('raw-refused-key', {}, { warnings: refusalWarnings }),
+      dependencies({
+        activate: async () => ({ refused: 'license_error' }),
+        validate: async () => UNREACHABLE,
+      })
+    );
+    services.push(refused);
+    await refused.init();
+    await refused.whenReady();
+    assert.equal(refused.snapshot().tier, 'free');
+    assert.equal(
+      refusalWarnings.some((m) =>
+        m.includes('Activation refused by the licensing service (license_error)')
+      ),
+      true
+    );
+    assert.equal(
+      refusalWarnings.some((m) => m.includes('Validation unreachable')),
+      false
+    );
 
     const unavailable = create(
       'raw-unavailable-license-key',
@@ -490,7 +572,7 @@ void (async () => {
         instanceName: MOR_INSTANCE_NAME,
       });
       assert.equal(
-        slowActivation?.instanceId,
+        slowActivation && 'instanceId' in slowActivation ? slowActivation.instanceId : null,
         'slow-activation-instance',
         'activation must allow a response beyond the normal validation timeout'
       );

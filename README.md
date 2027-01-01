@@ -116,6 +116,30 @@ module.exports = () => ({
 
 Instance-wide reCAPTCHA values provide defaults; per-form spam settings take precedence. CAPTCHA secrets remain server-only. `anonymizeIp` masks stored submitter IP addresses when enabled, while `dataRetentionDays` enables a daily cleanup job when greater than `0`. Both privacy options are disabled by default.
 
+### Site URL and license activations
+
+When a paid license key activates, FormFlow sends the licensing service (Freemius) the origin of this install's public URL: scheme, host and port only. It never sends a path, query string, fragment or credentials. Freemius can use that domain to recognize local, staging and development sites. Its own rules decide what counts, and they can differ per license. Under Freemius's defaults, domains such as `localhost`, `*.local`, `*.test`, `dev.*` and `staging.*` are not counted against the activation quota.
+
+Set `url` in `config/server.js` to an absolute public URL in every environment you deploy, for example through an environment variable that differs per environment:
+
+```js
+// config/server.js
+module.exports = ({ env }) => ({
+  url: env('PUBLIC_URL', ''), // e.g. https://cms.example.com in production, https://staging.example.com on staging
+});
+```
+
+FormFlow reports a site URL in only two cases:
+
+- `server.url` is set to an absolute `http(s)` URL. Its origin is sent as-is.
+- `server.url` is not absolute, Strapi runs with `NODE_ENV=development`, and Strapi itself derives `http://localhost:<port>`, which it does when it binds to `0.0.0.0`, `127.0.0.1`, `::` or `localhost`. This is the only localhost exception. A production process bound to `127.0.0.1` behind a reverse proxy is never reported as localhost.
+
+In every other case it sends no site URL, and Freemius counts the activation as a regular site. This includes a `server.url` that is empty or relative, and a host-derived address such as `0.0.0.0`, `127.0.0.1` or a container hostname. Default Strapi Cloud domains (`*.strapiapp.com`) are not on Freemius's documented list of development patterns, so a Strapi Cloud project counts as a regular site even if you use it for staging.
+
+The URL is sent only when a key activates, which happens once per install; routine license checks do not send it. Installs that were activated before this change keep their existing activation. To free a slot that a development or staging install is using, deactivate that installation from your account dashboard.
+
+If Freemius refuses an activation, for example because every slot is in use or the license does not allow this site, the server log says so with Freemius's error code. It does not report the refusal as a connectivity failure.
+
 ## Telemetry
 
 FormFlow sends opt-out, anonymous usage telemetry to help prioritize maintenance. It reports version and environment details plus coarse installation and feature-use facts; it does not send form content, field labels, URLs, email addresses, submissions, or secrets. Disable it with:
