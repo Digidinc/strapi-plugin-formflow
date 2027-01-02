@@ -57,6 +57,8 @@ export interface ValidatableField {
   options?: Array<{ label: string; value: string }>;
   /** Conditional display logic; if the field is hidden, it is skipped entirely. */
   conditional?: ConditionalRule;
+  /** Per-type extras, e.g. a calculated field's `formula`. */
+  attributes?: Record<string, unknown>;
 }
 
 // Re-export the conditional rule type so consumers importing from the service
@@ -619,7 +621,8 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
 
       case 'calculated': {
-        // Read-only value computed server-side; accept any non-null value.
+        // With a formula the submission service has already replaced the value
+        // with the server's result; without one (legacy) any value is accepted.
         break;
       }
 
@@ -823,7 +826,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
 
       case 'calculated': {
-        // Server-computed value, already safe — store verbatim.
+        // A number computed by the server, or a legacy (formula-less) value.
         return value;
       }
 

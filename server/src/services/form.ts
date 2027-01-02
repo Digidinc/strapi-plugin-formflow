@@ -2,6 +2,7 @@ import type { Core } from '@strapi/strapi';
 import { v4 as uuidv4 } from 'uuid';
 import { recordFormPublished } from '../utils/telemetry-record';
 import { validationRuleList } from '../utils/validation-rules';
+import { fieldFormula } from '../utils/formula';
 
 /**
  * Field type definition for the form builder
@@ -133,17 +134,24 @@ export async function validateTelegramFormSettings(
   fields: readonly Partial<FormField>[],
   settings: unknown
 ): Promise<TelegramFormSettingsError | null> {
-  if (!record(settings) || !Object.prototype.hasOwnProperty.call(settings, 'telegramNotification')) return null;
+  if (!record(settings) || !Object.prototype.hasOwnProperty.call(settings, 'telegramNotification'))
+    return null;
   const telegramNotification = settings.telegramNotification;
   if (!record(telegramNotification) || typeof telegramNotification.enabled !== 'boolean') {
     return { status: 400, message: 'Telegram settings are invalid.' };
   }
   if (telegramNotification.enabled === false) return null;
-  if (!Object.keys(telegramNotification).every((key) => ['enabled', 'connectionId', 'destination', 'template'].includes(key)) ||
-    typeof telegramNotification.connectionId !== 'string' || telegramNotification.connectionId.length === 0 ||
+  if (
+    !Object.keys(telegramNotification).every((key) =>
+      ['enabled', 'connectionId', 'destination', 'template'].includes(key)
+    ) ||
+    typeof telegramNotification.connectionId !== 'string' ||
+    telegramNotification.connectionId.length === 0 ||
     typeof telegramNotification.destination !== 'string' ||
-    (!/^-?[1-9]\d{0,19}$/.test(telegramNotification.destination) && !/^@[A-Za-z][A-Za-z0-9_]{4,31}$/.test(telegramNotification.destination)) ||
-    !record(telegramNotification.template)) {
+    (!/^-?[1-9]\d{0,19}$/.test(telegramNotification.destination) &&
+      !/^@[A-Za-z][A-Za-z0-9_]{4,31}$/.test(telegramNotification.destination)) ||
+    !record(telegramNotification.template)
+  ) {
     return { status: 400, message: 'Telegram connection, destination, or template is invalid.' };
   }
   const license = strapi.plugin('formflow').service('license');
@@ -159,26 +167,45 @@ export async function validateTelegramFormSettings(
     };
   }
   const { validateTemplate } = await import('../ee/telegram/template');
-  const templateResult = validateTemplate(telegramNotification.template as any, fields.map((field) => ({
-    id: field.id ?? '', type: field.type ?? '', name: field.name, label: field.label ?? field.name ?? 'Field',
-  })));
-  if (!templateResult.valid) return { status: 400, message: 'Telegram template is invalid.', details: { errors: templateResult.errors, warnings: templateResult.warnings } };
-  const connections = await strapi.plugin('formflow').service('telegram').listConnections() as Array<{ id?: unknown; active?: unknown }>;
+  const templateResult = validateTemplate(
+    telegramNotification.template as any,
+    fields.map((field) => ({
+      id: field.id ?? '',
+      type: field.type ?? '',
+      name: field.name,
+      label: field.label ?? field.name ?? 'Field',
+    }))
+  );
+  if (!templateResult.valid)
+    return {
+      status: 400,
+      message: 'Telegram template is invalid.',
+      details: { errors: templateResult.errors, warnings: templateResult.warnings },
+    };
+  const connections = (await strapi
+    .plugin('formflow')
+    .service('telegram')
+    .listConnections()) as Array<{ id?: unknown; active?: unknown }>;
   const connection = connections.find((item) => item.id === telegramNotification.connectionId);
-  if (!connection) return { status: 400, message: 'The selected Telegram connection does not exist.' };
-  if (connection.active !== true) return {
-    status: 402,
-    message: 'The selected Telegram connection is inactive on the current plan.',
-    details: {
-      feature: 'telegramConnections', resolution: license.resolution?.() ?? 'unresolved',
-      upgradeUrl: 'https://formflow.digid.ca/#pricing',
-    },
-  };
+  if (!connection)
+    return { status: 400, message: 'The selected Telegram connection does not exist.' };
+  if (connection.active !== true)
+    return {
+      status: 402,
+      message: 'The selected Telegram connection is inactive on the current plan.',
+      details: {
+        feature: 'telegramConnections',
+        resolution: license.resolution?.() ?? 'unresolved',
+        upgradeUrl: 'https://formflow.digid.ca/#pricing',
+      },
+    };
   return null;
 }
 
 export class TelegramFormValidationError extends Error {
-  constructor(public readonly validation: TelegramFormSettingsError) { super(validation.message); }
+  constructor(public readonly validation: TelegramFormSettingsError) {
+    super(validation.message);
+  }
 }
 
 /**
@@ -211,9 +238,10 @@ const CONTENT_TYPE_UID = 'plugin::formflow.form';
 const HEADING_LEVELS = ['h1', 'h2', 'h3', 'h4'];
 
 /**
- * Display content of a heading/paragraph block for the public schema. Only
- * known keys with checked types leave the server: a heading's level (one of
- * h1-h4, default h2 like the builder) and a paragraph's plain-text content.
+ * Public `attributes` of a field. Only known keys with checked types leave the
+ * server: a heading's level (one of h1-h4, default h2 like the builder), a
+ * paragraph's plain-text content and a calculated field's formula (so the SDK
+ * can show the value live; the server recomputes it on submit).
  * Every other field type gets no `attributes`, keeping its shape unchanged.
  */
 const publicLayoutAttributes = (field: FormField) => {
@@ -224,6 +252,10 @@ const publicLayoutAttributes = (field: FormField) => {
   }
   if (field.type === 'paragraph' && typeof attributes.content === 'string') {
     return { attributes: { content: attributes.content } };
+  }
+  const formula = fieldFormula(field);
+  if (formula) {
+    return { attributes: { formula } };
   }
   return {};
 };
@@ -304,7 +336,11 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
       : [];
 
     const mergedSettings = { ...this.getDefaultSettings(), ...data.settings };
-    const telegramError = await validateTelegramFormSettings(strapi, processedFields, mergedSettings);
+    const telegramError = await validateTelegramFormSettings(
+      strapi,
+      processedFields,
+      mergedSettings
+    );
     if (telegramError) throw new TelegramFormValidationError(telegramError);
 
     recordFormPublished(
@@ -353,18 +389,29 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
       }));
     }
 
-    if (data.fields || (data.settings && Object.prototype.hasOwnProperty.call(data.settings, 'telegramNotification'))) {
-      const existing = await this.findOne(documentId) as { fields?: Partial<FormField>[]; settings?: Record<string, unknown> } | null;
+    if (
+      data.fields ||
+      (data.settings && Object.prototype.hasOwnProperty.call(data.settings, 'telegramNotification'))
+    ) {
+      const existing = (await this.findOne(documentId)) as {
+        fields?: Partial<FormField>[];
+        settings?: Record<string, unknown>;
+      } | null;
       const fields = (processedData.fields ?? existing?.fields ?? []) as Partial<FormField>[];
       const existingSettings = existing?.settings ?? {};
       const settings = {
         ...existingSettings,
         ...data.settings,
-        ...(data.settings && Object.prototype.hasOwnProperty.call(data.settings, 'telegramNotification')
+        ...(data.settings &&
+        Object.prototype.hasOwnProperty.call(data.settings, 'telegramNotification')
           ? {
               telegramNotification: {
-                ...(record(existingSettings.telegramNotification) ? existingSettings.telegramNotification : {}),
-                ...(record(data.settings.telegramNotification) ? data.settings.telegramNotification : {}),
+                ...(record(existingSettings.telegramNotification)
+                  ? existingSettings.telegramNotification
+                  : {}),
+                ...(record(data.settings.telegramNotification)
+                  ? data.settings.telegramNotification
+                  : {}),
               },
             }
           : {}),
