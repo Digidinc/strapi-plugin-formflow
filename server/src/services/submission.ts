@@ -9,7 +9,7 @@ import {
   partitionFieldsByVisibility,
 } from '../utils/validation-rules';
 import { resolveFormulas } from '../utils/formula';
-import { ADDRESS_PINS_FIELD, isMapAddressField } from '../utils/address-map';
+import { ADDRESS_PINS_FIELD, isMapAddressField, pinsKeyIsControl } from '../utils/address-map';
 import type { ValidatableField, UploadedFileMeta, UploadedFilesMap } from './validation';
 
 /**
@@ -408,8 +408,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // against form fields or persisted, even if a full submission includes it.
     delete submissionData[STEP_INDICATOR_FIELD];
     // The pins marker is a control key unless the form has a real field of that
-    // exact name (saved before the name was reserved): then it is that field's answer.
-    const pinsIsControlKey = !(form.fields || []).some((f) => f.name === ADDRESS_PINS_FIELD);
+    // exact name, or uses it as the honeypot name (both only on forms saved before
+    // the name was reserved): then it keeps that meaning.
+    const pinsIsControlKey = pinsKeyIsControl(form);
     const pinnedAddresses = new Set(
       pinsIsControlKey
         ? [submissionData[ADDRESS_PINS_FIELD]].flat().filter((name) => typeof name === 'string')
@@ -699,7 +700,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Work on a copy with control/spam fields stripped, mirroring submit().
     const submissionData = { ...data };
     delete submissionData[STEP_INDICATOR_FIELD];
-    if (!(form.fields || []).some((f) => f.name === ADDRESS_PINS_FIELD)) {
+    if (pinsKeyIsControl(form)) {
       delete submissionData[ADDRESS_PINS_FIELD];
     }
 
@@ -1401,7 +1402,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // fields exactly as a full submit would, so neither is ever persisted.
     const draftData = { ...partialData };
     delete draftData[STEP_INDICATOR_FIELD];
-    if (!(form.fields || []).some((f) => f.name === ADDRESS_PINS_FIELD)) {
+    if (pinsKeyIsControl(form)) {
       delete draftData[ADDRESS_PINS_FIELD];
     }
 

@@ -48,6 +48,37 @@ export const reservedFieldNameError = (
     : null;
 };
 
+/**
+ * Whether `__formflow.pins` is a control key for this form: no field has that
+ * exact name and it is not the configured honeypot name (both possible only on
+ * forms saved before the prefix was reserved). Otherwise it is read as before.
+ */
+export const pinsKeyIsControl = (form: {
+  fields?: Array<{ name?: unknown }> | null;
+  settings?: { spam?: { honeypotFieldName?: unknown } | null } | null;
+}): boolean =>
+  !(form.fields ?? []).some((field) => field.name === ADDRESS_PINS_FIELD) &&
+  form.settings?.spam?.honeypotFieldName !== ADDRESS_PINS_FIELD;
+
+/**
+ * Error when the honeypot name newly uses the reserved `__formflow` prefix, or
+ * null. A name the stored form already has keeps working.
+ */
+export const reservedHoneypotNameError = (
+  settings: unknown,
+  oldSettings: unknown = undefined
+): string | null => {
+  const honeypotName = (value: unknown) =>
+    (value as { spam?: { honeypotFieldName?: unknown } } | null | undefined)?.spam
+      ?.honeypotFieldName;
+  const name = honeypotName(settings);
+  return typeof name === 'string' &&
+    name.startsWith(RESERVED_FIELD_PREFIX) &&
+    name !== honeypotName(oldSettings)
+    ? `Honeypot field name "${name}" is reserved: names starting with "${RESERVED_FIELD_PREFIX}" cannot be used.`
+    : null;
+};
+
 /** An address field whose builder setting "Show a map" is on. */
 export const isMapAddressField = (field: { type?: string; attributes?: unknown }): boolean =>
   field.type === 'address' && (field.attributes as { map?: unknown } | undefined)?.map === true;

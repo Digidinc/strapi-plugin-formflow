@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import config from '../../config';
 import publicController from '../../controllers/public';
 import { tilesAround } from '../../../../admin/src/utils/map-tiles';
-import { createGeocoder, reservedFieldNameError } from '../../utils/address-map';
+import {
+  createGeocoder,
+  pinsKeyIsControl,
+  reservedFieldNameError,
+  reservedHoneypotNameError,
+} from '../../utils/address-map';
 import { findFormEntitlementBlock } from '../../utils/form-entitlements';
 import { evaluateConditional, parseAddressValue } from '../../utils/validation-rules';
 import formService from '../form';
@@ -361,6 +366,46 @@ const run = async () => {
   await submissions.submit('s', { where: 'y', '__formflow.pins': 'answer' }, meta);
   assert.equal(stored[10]['__formflow.pins'], 'answer', 'legacy real field kept in JSON too');
   fields.splice(0, fields.length, ...original);
+  // (d) An older form whose honeypot name is exactly "__formflow.pins": the key keeps
+  //     its honeypot meaning and is never read as the marker, so nothing is decoded.
+  (form as any).settings = { spam: { honeypot: false, honeypotFieldName: '__formflow.pins' } };
+  await submissions.submit(
+    's',
+    { where: jsonText, '__formflow.pins': 'where' },
+    meta,
+    {},
+    { multipart: true }
+  );
+  assert.equal(stored[11].where, jsonText, 'honeypot-named key: never honoured as the marker');
+  delete (form as any).settings;
+  assert.equal(
+    pinsKeyIsControl({ fields: [], settings: { spam: { honeypotFieldName: '_gotcha' } } }),
+    true
+  );
+  assert.equal(
+    pinsKeyIsControl({ fields: [], settings: { spam: { honeypotFieldName: '__formflow.pins' } } }),
+    false
+  );
+  assert.equal(pinsKeyIsControl({ fields: [{ name: '__formflow.pins' }] }), false);
+
+  // Builder: a new honeypot name in the reserved namespace is rejected; an existing one keeps working.
+  const spamWith = (honeypotFieldName: string) => ({ spam: { honeypot: true, honeypotFieldName } });
+  assert.match(String(reservedHoneypotNameError(spamWith('__formflow.pins'))), /reserved/);
+  assert.match(
+    String(reservedHoneypotNameError(spamWith('__formflowTrap'), spamWith('_gotcha'))),
+    /reserved/
+  );
+  assert.equal(reservedHoneypotNameError(spamWith('_gotcha')), null);
+  assert.equal(
+    reservedHoneypotNameError(undefined, spamWith('__formflow.pins')),
+    null,
+    'settings not sent'
+  );
+  assert.equal(
+    reservedHoneypotNameError(spamWith('__formflow.pins'), spamWith('__formflow.pins')),
+    null,
+    'an existing reserved honeypot name keeps working'
+  );
 
   // Builder: new field names in the reserved namespace are rejected; retained ones keep working.
   assert.match(
