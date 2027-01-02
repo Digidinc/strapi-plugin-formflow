@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 
+import { findFormEntitlementBlock } from '../form-entitlements';
 import {
   FORMULA_MAX_DEPTH,
+  evaluateFormula,
   FORMULA_MAX_LENGTH,
   formulaConfigError,
   formulaIssues,
@@ -261,9 +263,9 @@ for (const formula of vectors.invalid) {
 for (const group of vectors.resolve as unknown as Array<{
   name: string;
   fields: any[];
-  cases: Array<[Record<string, unknown>, Record<string, unknown>]>;
+  cases: Array<[Record<string, unknown>, Record<string, unknown>, string[]?]>;
 }>) {
-  for (const [values, expected] of group.cases) {
+  for (const [values, expected, visibleNames] of group.cases) {
     const results = resolveFormulas(
       group.fields,
       values,
@@ -274,6 +276,19 @@ for (const group of vectors.resolve as unknown as Array<{
       expected,
       `${group.name}: ${JSON.stringify(values)}`
     );
+    if (visibleNames) {
+      // What the submission service evaluates: "no value" removes the key.
+      const stored: Record<string, unknown> = { ...values };
+      for (const [name, result] of results) {
+        if (result === null) delete stored[name];
+        else stored[name] = result;
+      }
+      assert.deepEqual(
+        partitionFieldsByVisibility(group.fields, stored).visible.map((field: any) => field.name),
+        visibleNames,
+        `${group.name} (visible): ${JSON.stringify(values)}`
+      );
+    }
   }
 }
 
@@ -306,6 +321,65 @@ for (const group of vectors.resolve as unknown as Array<{
   for (let i = 1; i <= 3000; i += 1) chain.push(calc(`c${i}`, `c${i - 1} + 1`));
   assert.equal(compute(chain, { c0: 1 }).get('c3000'), 3001);
   assert.equal(formulaIssues(chain).length, 0);
+}
+
+// ---- recheck regressions ----
+{
+  // A read callback that returns Infinity never enters a formula (min would hide it).
+  const parsed = parseFormula('min(a, 1)') as { ast: any };
+  assert.equal(
+    evaluateFormula(parsed.ast, () => Infinity),
+    null
+  );
+  assert.equal(
+    evaluateFormula(parsed.ast, () => -Infinity),
+    null
+  );
+
+  // Renames rewrite reference tokens only, never number literals.
+  assert.equal(renameFormulaReference('qty + 2027', 'qty', 'quantity'), 'quantity + 2027');
+  assert.equal(
+    renameFormulaReference('qty + 2027', 'qty', '2027'),
+    'qty + 2027',
+    'a digits-only name cannot be a reference: keep the old one (reported as unknown)'
+  );
+  assert.equal(
+    renameFormulaReference('qty + 2027', '2027', 'quantity'),
+    'qty + 2027',
+    'correcting a rejected numeric rename leaves the literal alone'
+  );
+  assert.equal(renameFormulaReference('a1 + 1.5 + a1_b', 'a1', 'b'), 'b + 1.5 + a1_b');
+  assert.equal(
+    renameFormulaReference('qty +', 'qty', 'n'),
+    'n +',
+    'works on an unfinished formula'
+  );
+
+  // Pro gate: a lapsed licence cannot add or change a formula on a retained field.
+  const denyAll = () => false;
+  const base = [
+    { id: 'ida', type: 'number', name: 'a' },
+    { id: 'idc', type: 'calculated', name: 'c', attributes: { formula: 'a * 2' } },
+  ];
+  const withFormula = (formula: unknown, aName = 'a') => ({
+    fields: [
+      { id: 'ida', type: 'number', name: aName },
+      { id: 'idc', type: 'calculated', name: 'c', attributes: { formula } },
+    ],
+  });
+  const gate = (oldFields: unknown[], next: { fields: unknown[] }, can = denyAll) =>
+    findFormEntitlementBlock({ fields: oldFields } as any, next as any, can)?.feature ?? null;
+  assert.equal(gate(base, withFormula('a * 2')), null, 'unchanged formula');
+  assert.equal(gate(base, withFormula('b * 2', 'b')), null, 'renaming the field it reads');
+  assert.equal(gate(base, withFormula('a * 3')), 'fields.calculated', 'changed formula');
+  assert.equal(gate(base, withFormula('')), null, 'removing a formula');
+  const legacy = [base[0], { id: 'idc', type: 'calculated', name: 'c' }];
+  assert.equal(gate(legacy, withFormula('a * 2')), 'fields.calculated', 'adding a formula');
+  assert.equal(
+    gate(legacy, withFormula('a * 2'), () => true),
+    null,
+    'entitled'
+  );
 }
 
 // ---- rename ----
@@ -411,6 +485,13 @@ void (async () => {
   await submissions.savePartial(form.slug, { qty: 4, price: 2, total: 1 }, metadata);
   const draft = created[created.length - 1].data as Record<string, unknown>;
   assert.equal(draft.total, 8, 'drafts store the computed value');
+  await submissions.savePartial(form.slug, { qty: 'abc', price: 2, total: 1 }, metadata);
+  const junkDraft = created[created.length - 1].data as Record<string, unknown>;
+  assert.deepEqual(
+    [junkDraft.qty, junkDraft.total],
+    [0, 0],
+    'the draft total is computed from the sanitized values it stores'
+  );
 
   const publicForms = formService({
     strapi: {

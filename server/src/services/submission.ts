@@ -1375,8 +1375,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
     // Partial data is incomplete by definition: sanitize (strip unknown fields,
     // coerce types) but do NOT validate, upload files, or trigger hooks.
-    applyFormulaResults(form.fields || [], draftData);
     const sanitizedData = validationService.sanitize(form.fields || [], draftData);
+    // Computed on the sanitized values, i.e. on exactly what the draft stores.
+    applyFormulaResults(form.fields || [], sanitizedData);
     // Resume an existing draft when a token is replayed, otherwise create a new one.
     if (resumeToken) {
       // The token lives inside the `metadata` JSON column. Querying JSON sub-keys

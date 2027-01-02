@@ -1,5 +1,5 @@
 {
- "_comment": "Shared formula test vectors. An identical copy lives in the FormFlow plugin (server/src/utils/__tests__/formula-vectors.json) and in @formflowjs/core (packages/core/src/__fixtures__/formula-vectors.json); both test suites run it. Change both together.",
+ "_comment": "Shared formula test vectors. An identical copy lives in the FormFlow plugin (server/src/utils/__tests__/formula-vectors.json) and in @formflowjs/core (packages/core/src/__fixtures__/formula-vectors.json); both test suites run it. Change both together. Each resolve case is [values, expected results] or [values, expected results, expected visible field names], where visibility is evaluated on the values with the results applied.",
  "evaluate": [
   [
    "1 + 2 * 3",
@@ -736,6 +736,187 @@
      {
       "part": null,
       "sum": 1
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a missing result is null, so a contains-empty rule stays hidden (numbers never match contains, as released)",
+   "fields": [
+    {
+     "id": "qty",
+     "type": "number",
+     "name": "qty",
+     "label": "qty"
+    },
+    {
+     "id": "total",
+     "type": "calculated",
+     "name": "total",
+     "label": "total",
+     "attributes": {
+      "formula": "1 / qty"
+     }
+    },
+    {
+     "id": "fee",
+     "type": "number",
+     "name": "fee",
+     "label": "fee",
+     "conditional": {
+      "field": "total",
+      "operator": "contains",
+      "value": ""
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "qty": "0",
+      "total": ""
+     },
+     {
+      "total": null
+     },
+     [
+      "qty",
+      "total"
+     ]
+    ],
+    [
+     {
+      "qty": "4"
+     },
+     {
+      "total": 0.25
+     },
+     [
+      "qty",
+      "total"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a grandfathered conditional cycle hides its members; formulas downstream still resolve",
+   "fields": [
+    {
+     "id": "a",
+     "type": "number",
+     "name": "a",
+     "label": "a",
+     "conditional": {
+      "field": "b",
+      "operator": "equals",
+      "value": "1"
+     }
+    },
+    {
+     "id": "b",
+     "type": "number",
+     "name": "b",
+     "label": "b",
+     "conditional": {
+      "field": "a",
+      "operator": "equals",
+      "value": "1"
+     }
+    },
+    {
+     "id": "total",
+     "type": "calculated",
+     "name": "total",
+     "label": "total",
+     "attributes": {
+      "formula": "a + 5"
+     }
+    },
+    {
+     "id": "grand",
+     "type": "calculated",
+     "name": "grand",
+     "label": "grand",
+     "attributes": {
+      "formula": "total * 2"
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "a": 1,
+      "b": 1
+     },
+     {
+      "total": 5,
+      "grand": 10
+     },
+     [
+      "total",
+      "grand"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a formula caught in a cycle has no value, and so has everything that reads it",
+   "fields": [
+    {
+     "id": "total",
+     "type": "calculated",
+     "name": "total",
+     "label": "total",
+     "attributes": {
+      "formula": "fee"
+     }
+    },
+    {
+     "id": "fee",
+     "type": "number",
+     "name": "fee",
+     "label": "fee",
+     "conditional": {
+      "field": "total",
+      "operator": "equals",
+      "value": "0"
+     }
+    },
+    {
+     "id": "grand",
+     "type": "calculated",
+     "name": "grand",
+     "label": "grand",
+     "attributes": {
+      "formula": "total + 1"
+     }
+    },
+    {
+     "id": "other",
+     "type": "number",
+     "name": "other",
+     "label": "other"
+    },
+    {
+     "id": "side",
+     "type": "calculated",
+     "name": "side",
+     "label": "side",
+     "attributes": {
+      "formula": "other * 2"
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "fee": 10,
+      "other": 3
+     },
+     {
+      "total": null,
+      "grand": null,
+      "side": 6
      }
     ]
    ]
