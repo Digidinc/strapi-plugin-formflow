@@ -30,6 +30,7 @@ import { PLUGIN_ID } from '../pluginId';
 import { getTranslation } from '../utils/getTranslation';
 import { SUBMISSION_PERMISSIONS } from '../permissions';
 import { StatusBadge } from '../components/shared/StatusBadge';
+import { AddressLocation } from '../components/shared/AddressLocation';
 import { SubmissionStatus, FormField } from '../utils/api';
 import ApprovalWorkflow from '../ee/components/ApprovalWorkflow';
 
@@ -181,8 +182,16 @@ export const SubmissionDetailPage = () => {
   const { formatMessage } = useIntl();
   const { toggleNotification } = useNotification();
 
-  const { submission, isLoading, isUpdating, error, updateStatus, deleteSubmission, refetch } =
-    useSubmission(id);
+  const {
+    submission,
+    mapTiles,
+    isLoading,
+    isUpdating,
+    error,
+    updateStatus,
+    deleteSubmission,
+    refetch,
+  } = useSubmission(id);
 
   // Gate the status change (update) and delete actions. Super-admins pass all.
   const {
@@ -317,6 +326,21 @@ export const SubmissionDetailPage = () => {
             ? formatMessage({ id: getTranslation('common.yes'), defaultMessage: 'Yes' })
             : formatMessage({ id: getTranslation('common.no'), defaultMessage: 'No' })}
         </Typography>
+      );
+    }
+
+    // Address object: its text parts, plus the map pin when there is one.
+    if (fieldType === 'address' && typeof value === 'object') {
+      const { lat, lng, ...parts } = value as Record<string, unknown>;
+      const text = Object.values(parts)
+        .filter((part) => typeof part === 'string' && part.trim() !== '')
+        .join(', ');
+      const hasPin = typeof lat === 'number' && typeof lng === 'number';
+      return (
+        <Box>
+          <Typography textColor={text ? 'neutral800' : 'neutral400'}>{text || '—'}</Typography>
+          {hasPin ? <AddressLocation lat={lat} lng={lng} tiles={mapTiles} /> : null}
+        </Box>
       );
     }
 

@@ -225,6 +225,38 @@ export const isEmptyValue = (value: unknown): boolean => {
   return false;
 };
 
+/**
+ * Error for the map pin of an address object (`lat`/`lng`), or null. Both keys
+ * absent (or null) means no pin; otherwise both must be finite numbers in range.
+ */
+export const addressLocationError = (value: Record<string, unknown>): string | null => {
+  const { lat, lng } = value;
+  if ((lat === undefined || lat === null) && (lng === undefined || lng === null)) return null;
+  const valid =
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lng) <= 180;
+  return valid ? null : 'Address location must be a valid latitude and longitude';
+};
+
+/**
+ * Multipart bodies carry text only, so the SDK sends a pinned address object as
+ * JSON and names the field in `__formflow.pins`. Turn such a string back into the
+ * object; anything else is returned unchanged. Call it only for marked fields.
+ */
+export const parseAddressValue = (value: unknown): unknown => {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : value;
+  } catch {
+    return value;
+  }
+};
+
 /** Hard bounds of any rating scale; NPS uses the full 0–10 range. */
 export const RATING_SCALE_LIMITS = { min: 0, max: 10 } as const;
 
@@ -405,6 +437,18 @@ export const conditionalComparable = (value: unknown, sourceType?: string): stri
   return String(value ?? '');
 };
 
+/** Text of a pinned address for conditions: its `address` (else its string parts); anything else is unchanged. */
+export const addressConditionText = (value: unknown): unknown => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const { address, lat, lng, ...parts } = value as Record<string, unknown>;
+  // Unpinned values keep the legacy comparison exactly (older SDKs rely on it).
+  if ((lat === undefined || lat === null) && (lng === undefined || lng === null)) return value;
+  if (typeof address === 'string') return address;
+  return Object.values(parts)
+    .filter((part) => typeof part === 'string')
+    .join(', ');
+};
+
 /**
  * Evaluate a field's conditional rule against the full submission data.
  *
@@ -419,7 +463,10 @@ export const evaluateConditional = (
   data: Record<string, unknown>,
   sourceType?: string
 ): boolean => {
-  const target = data[conditional.field];
+  const raw = data[conditional.field];
+  // A map pin turns an address into { address, lat, lng }: text operators keep
+  // comparing the address text (emptiness still sees the pin as an answer).
+  const target = sourceType === 'address' ? addressConditionText(raw) : raw;
 
   switch (conditional.operator) {
     case 'equals':
@@ -447,10 +494,10 @@ export const evaluateConditional = (
     }
 
     case 'is_empty':
-      return isEmptyValue(target);
+      return isEmptyValue(raw);
 
     case 'is_not_empty':
-      return !isEmptyValue(target);
+      return !isEmptyValue(raw);
 
     default:
       // Invalid persisted/runtime configuration must not reveal a field.

@@ -17,6 +17,7 @@ import {
 import { recordGateHit } from '../utils/telemetry-record';
 import { ratingEmptyScaleError, ratingScaleConfigError } from '../utils/validation-rules';
 import { formulaConfigError } from '../utils/formula';
+import { reservedFieldNameError, reservedHoneypotNameError } from '../utils/address-map';
 
 export type { NewFormData, OldForm };
 
@@ -305,6 +306,16 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
     if (formulaError) {
       return formPayloadValidationResponse(ctx, formulaError);
     }
+    const reservedNameError = hasFields(data)
+      ? reservedFieldNameError(data.fields as FormField[])
+      : null;
+    if (reservedNameError) {
+      return formPayloadValidationResponse(ctx, reservedNameError);
+    }
+    const reservedHoneypotError = reservedHoneypotNameError(data.settings);
+    if (reservedHoneypotError) {
+      return formPayloadValidationResponse(ctx, reservedHoneypotError);
+    }
 
     const newData = data as NewFormData;
     const conditionalIssues = hasFields(data)
@@ -394,6 +405,19 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
       const formulaError = hasFields(data) ? formulaConfigError(data.fields) : null;
       if (formulaError) {
         return formPayloadValidationResponse(ctx, formulaError);
+      }
+      const reservedNameError = hasFields(data)
+        ? reservedFieldNameError(data.fields as FormField[], (oldForm.fields ?? []) as FormField[])
+        : null;
+      if (reservedNameError) {
+        return formPayloadValidationResponse(ctx, reservedNameError);
+      }
+      const reservedHoneypotError = reservedHoneypotNameError(
+        data.settings,
+        (oldForm as { settings?: unknown }).settings
+      );
+      if (reservedHoneypotError) {
+        return formPayloadValidationResponse(ctx, reservedHoneypotError);
       }
 
       const newData = data as NewFormData;

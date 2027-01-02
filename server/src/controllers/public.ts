@@ -2,6 +2,8 @@ import type { Core } from '@strapi/strapi';
 
 import { STEP_INDICATOR_FIELD, type UploadedFilesMap } from '../services/submission';
 import { recordGateHit } from '../utils/telemetry-record';
+import { geocode, isMapAddressField } from '../utils/address-map';
+import type { FormFlowConfig } from '../config';
 
 /**
  * Koa context interface for public controller methods
@@ -21,6 +23,7 @@ export interface PublicContext {
     files?: UploadedFilesMap;
   };
   status: number;
+  set?: (field: string, value: string) => void;
   notFound: (message?: string) => void;
   throw: (status: number, message: string) => never;
 }
@@ -100,6 +103,61 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param ctx - Koa context
    * @returns Form schema or 404 if not found/inactive
    */
+  /**
+   * POST /forms/:slug/geocode with `{ "query": "…" }` — look up an address for
+   * the map of an address field ("Find on map"). The address travels in the
+   * body, not the URL, so it stays out of access logs. 404 unless geocoding is
+   * configured (`map.geocoder.url`) and the form has a map address field; 429
+   * (with Retry-After) while the instance-wide or per-client budget is used up.
+   */
+  async geocode(ctx: PublicContext) {
+    const { slug } = ctx.params;
+    const body = ctx.request.body;
+    const query = typeof body?.query === 'string' ? body.query.trim() : '';
+    const map = strapi.config.get('plugin::formflow.map', {}) as Partial<FormFlowConfig['map']>;
+
+    const form = slug ? await strapi.plugin('formflow').service('form').findBySlug(slug) : null;
+    const fields = (form?.fields ?? []) as Array<{ type?: string; attributes?: unknown }>;
+    if (!map.geocoder?.url || !form?.isActive || !fields.some(isMapAddressField)) {
+      return ctx.notFound('Geocoding is not available for this form');
+    }
+    if (query.length < 3 || query.length > 200) {
+      ctx.status = 400;
+      return {
+        error: {
+          status: 400,
+          name: 'BadRequestError',
+          message: 'Query must be 3 to 200 characters',
+        },
+      };
+    }
+
+    try {
+      const results = await geocode(
+        { url: map.geocoder.url, userAgent: map.geocoder.userAgent ?? '' },
+        query,
+        ctx.request.ip
+      );
+      if (typeof results === 'number') {
+        ctx.set?.('Retry-After', String(results));
+        ctx.status = 429;
+        return {
+          error: { status: 429, name: 'TooManyRequestsError', message: 'Try again shortly' },
+        };
+      }
+      return { data: results };
+    } catch (error) {
+      // Log only the provider's HTTP status: error messages (e.g. a JSON parse
+      // error quoting the response) can echo the searched address.
+      const status = (error as { status?: unknown })?.status;
+      strapi.log.warn(
+        `[FormFlow] Geocoding failed${typeof status === 'number' ? ` (HTTP ${status})` : ''}`
+      );
+      ctx.status = 502;
+      return { error: { status: 502, name: 'BadGatewayError', message: 'Geocoding failed' } };
+    }
+  },
+
   async getFormSchema(ctx: PublicContext) {
     const { slug } = ctx.params;
 
@@ -303,7 +361,11 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
       const result = await strapi
         .plugin('formflow')
         .service('submission')
-        .submit(slug, submissionData, metadata, files);
+        .submit(slug, submissionData, metadata, files, {
+          multipart: String(ctx.request.headers['content-type'] ?? '').startsWith(
+            'multipart/form-data'
+          ),
+        });
 
       return {
         data: {

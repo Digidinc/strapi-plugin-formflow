@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { FormField } from '../services/form';
 import { isAllowedUnentitledConditionalTransition } from './conditional-config';
+import { isMapAddressField } from './address-map';
 import { fieldFormula, formulaIdentity, type FormulaField } from './formula';
 
 export interface EntitlementField {
@@ -386,6 +387,19 @@ export function findFormEntitlementBlock(
       ) {
         return blocked('fields.calculated');
       }
+    }
+  }
+
+  // The map is the Pro part of an address field: turning it on, even on a
+  // retained field, needs Pro. Keeping it on or turning it off does not.
+  if (fieldsWereProvided && !safeCan('fields.address')) {
+    const oldById = new Map(
+      oldFields.flatMap((field) => (typeof field.id === 'string' ? [[field.id, field]] : []))
+    );
+    for (const field of newFields) {
+      if (!isMapAddressField(field)) continue;
+      const old = existingTypeFor(field) === 'address' ? oldById.get(field.id!) : undefined;
+      if (!old || !isMapAddressField(old)) return blocked('fields.address');
     }
   }
 

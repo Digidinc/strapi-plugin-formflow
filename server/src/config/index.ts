@@ -55,6 +55,23 @@ export interface FormFlowConfig {
    * Default `30`. Must be an integer from 1 to 3650 (checked at startup).
    */
   saveResumeExpiryDays: number;
+  /**
+   * Map of the address field. Tiles and geocoding are only requested after the
+   * visitor (or admin) interacts with the map. Geocoding is off while
+   * `geocoder.url` is empty; it is proxied by the server (see utils/geocode).
+   */
+  map: {
+    /** Leaflet-style tile URL template (`{z}/{x}/{y}`, optional `{s}`). */
+    tileUrl: string;
+    /** Attribution HTML shown on the map, required by the tile provider. */
+    attribution: string;
+    geocoder: {
+      /** Nominatim-compatible `/search` endpoint. Empty string = geocoding off. */
+      url: string;
+      /** User-Agent sent to the geocoder; identify your site (Nominatim policy). */
+      userAgent: string;
+    };
+  };
   license: {
     /**
      * License key obtained from the FormFlow store after purchase.
@@ -79,6 +96,15 @@ export default {
     anonymizeIp: false,
     dataRetentionDays: 0,
     saveResumeExpiryDays: 30,
+    map: {
+      tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      geocoder: {
+        url: '',
+        userAgent: 'strapi-plugin-formflow (+https://github.com/Digidinc/strapi-plugin-formflow)',
+      },
+    },
     license: {
       key: process.env.FORMFLOW_LICENSE_KEY ?? '',
     },
@@ -113,6 +139,35 @@ export default {
         throw new Error(
           `[FormFlow] config "saveResumeExpiryDays" must be a whole number of days from ${MIN_SAVE_RESUME_EXPIRY_DAYS} to ${MAX_SAVE_RESUME_EXPIRY_DAYS} (got ${typeof days === 'string' ? JSON.stringify(days) : String(days)}).`
         );
+      }
+    }
+
+    if (config.map !== undefined) {
+      const { tileUrl, attribution, geocoder } = config.map;
+      for (const [key, value] of Object.entries({
+        tileUrl,
+        attribution,
+        'geocoder.url': geocoder?.url,
+        'geocoder.userAgent': geocoder?.userAgent,
+      })) {
+        if (value !== undefined && typeof value !== 'string') {
+          throw new Error(`[FormFlow] config "map.${key}" must be a string.`);
+        }
+      }
+      // The geocoder is the one trusted host the server talks to: an absolute
+      // http(s) URL without credentials, checked at startup.
+      if (geocoder?.url) {
+        let url: URL | null = null;
+        try {
+          url = new URL(geocoder.url);
+        } catch {
+          url = null;
+        }
+        if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+          throw new Error(
+            '[FormFlow] config "map.geocoder.url" must be an absolute http(s) URL without credentials.'
+          );
+        }
       }
     }
 

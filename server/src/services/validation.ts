@@ -1,5 +1,6 @@
 import type { Core } from '@strapi/strapi';
 import {
+  addressLocationError,
   isLayoutField,
   isEmptyValue,
   partitionFieldsByVisibility,
@@ -599,15 +600,21 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       case 'address': {
         // Either a raw address string or an object with at least one truthy
-        // string field (e.g. street). Reject empty string / empty object.
+        // string field (e.g. street) and/or a map pin (`lat`/`lng`). Reject
+        // empty string / empty object and out-of-range coordinates.
         if (typeof value === 'string') {
           if (value.trim() === '') {
             return 'Address must be a non-empty value';
           }
         } else if (value && typeof value === 'object') {
-          const hasField = Object.values(value as Record<string, unknown>).some(
-            (v) => typeof v === 'string' && v.trim() !== ''
-          );
+          const address = value as Record<string, unknown>;
+          const locationError = addressLocationError(address);
+          if (locationError) {
+            return locationError;
+          }
+          const hasField =
+            typeof address.lat === 'number' ||
+            Object.values(address).some((v) => typeof v === 'string' && v.trim() !== '');
           if (!hasField) {
             return 'Address must be a non-empty value';
           }

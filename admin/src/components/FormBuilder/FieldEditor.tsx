@@ -421,6 +421,32 @@ export const FieldEditor = ({ field, allFields, isOpen, onChange, onClose }: Fie
                   </Grid.Item>
                 </Grid.Root>
 
+                {/* Address map: visitors can pin the exact spot; lat/lng are
+                    stored with the address. Tiles load only after they open it. */}
+                {field.type === 'address' && (
+                  <Field.Root
+                    name="addressMap"
+                    hint={formatMessage({
+                      id: getTranslation('fieldEditor.addressMap.hint'),
+                      defaultMessage:
+                        'Visitors can place or drag a pin; its coordinates are saved with the address. The map loads only when they open it.',
+                    })}
+                  >
+                    <Checkbox
+                      checked={field.attributes?.map === true}
+                      onCheckedChange={(checked: boolean) =>
+                        onChange({ attributes: { ...field.attributes, map: checked } })
+                      }
+                    >
+                      {formatMessage({
+                        id: getTranslation('fieldEditor.addressMap.label'),
+                        defaultMessage: 'Show a map',
+                      })}
+                    </Checkbox>
+                    <Field.Hint />
+                  </Field.Root>
+                )}
+
                 {/* Exclude from export — keeps sensitive values (e.g. passwords,
                     tokens) out of CSV/JSON submission exports. Off by default. */}
                 <Field.Root

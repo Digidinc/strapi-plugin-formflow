@@ -87,6 +87,7 @@ All public endpoints are under `/api/formflow` and are unauthenticated by defaul
 - `POST /api/formflow/forms/:slug/submit` — submit JSON or multipart form data.
 - `POST /api/formflow/forms/:slug/partial` and `GET /api/formflow/forms/:slug/partial/:resumeToken` — save and resume a partial submission. A resume link is valid for `saveResumeExpiryDays` (default 30) from when the draft was started; saves do not extend it. Loading an expired token returns HTTP `410` with `ResumeTokenExpiredError`, and saving with one starts a new draft with a new token.
 - `POST /api/formflow/forms/:slug/analytics/start` — record a form-start event for the headless SDKs.
+- `POST /api/formflow/forms/:slug/geocode` with `{ "query": "…" }` — look up an address for an address field's map. Off unless `map.geocoder.url` is set (see [Address map](#address-map)).
 
 Server-only values, including CAPTCHA secret keys, are not exposed in the public schema.
 
@@ -110,6 +111,14 @@ module.exports = () => ({
       anonymizeIp: false,
       dataRetentionDays: 0,
       saveResumeExpiryDays: 30,
+      map: {
+        tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        geocoder: {
+          url: '', // your own Nominatim or a commercial geocoder; empty = off
+          userAgent: 'strapi-plugin-formflow (+https://github.com/Digidinc/strapi-plugin-formflow)',
+        },
+      },
     },
   },
 });
@@ -124,6 +133,33 @@ Instance-wide reCAPTCHA values provide defaults; per-form spam settings take pre
 Resaves write through one conditional database update (`updateMany`), so that a save can only land while the draft is still valid. That runs Strapi's bulk `beforeUpdateMany`/`afterUpdateMany` lifecycles, but not Document Service middleware, and no `entry.update` event or webhook fires for a resave. Creating a draft still goes through the Document Service.
 
 The `dataRetentionDays` job deletes every submission older than the retention window by creation date, drafts included. So when the window is shorter than `saveResumeExpiryDays` it can delete a draft before its `expiresAt`. That token then answers `410`, or `404` if it was issued by an older plugin version, and the visitor has to start the form again.
+
+### Address map
+
+The address field (Pro) has a **Show a map** option, on by default for new address fields. With it on, visitors can place or drag a pin, and the submission stores the coordinates with the address as `{ "address": "…", "lat": 45.5017, "lng": -73.5673 }`. Address values without a pin keep their old shape (a string, or an object of string parts), so existing forms and stored submissions are unchanged. The submission view shows the coordinates, a link to openstreetmap.org and, on request, a small map. The [SDKs](#frontend-sdks) render the map with Leaflet, loaded only for forms that use it.
+
+No API key is needed. By default, tiles come from the OpenStreetMap Foundation's tile server, which is free for light use under its [tile usage policy](https://operations.osmfoundation.org/policies/tiles/). For heavy traffic, set `map.tileUrl` to another provider or your own tile server (any `{z}/{x}/{y}` template, with `{s}` allowed) and set `map.attribution` to the credit that provider requires; the map always shows it.
+
+**Finding an address on the map** is off by default, and the proxy stays off until you set `map.geocoder.url`. Point it at a Nominatim-compatible `/search` endpoint that you are allowed to use for your traffic: **for production, run your own [Nominatim](https://nominatim.org/) or use a commercial geocoder** with a Nominatim-compatible API. The public `nominatim.openstreetmap.org` is not meant for this: its [usage policy](https://operations.osmfoundation.org/policies/nominatim/) asks for an absolute maximum of one request per second for your whole application, forbids heavy and bulk use, and may withdraw access at any time. Use it at most for a small test. Set `map.geocoder.userAgent` to something that identifies your site. The URL must be an absolute `http(s)` URL without credentials (checked at startup); the server calls only that host and does not follow redirects.
+
+Searches go from your Strapi server, not the visitor's browser, one per click on "Find on map"; there is no autocomplete. The address travels in the request body, so it does not appear in URLs or access logs. The server sends at most one upstream request per second across the instance and one per five seconds per visitor IP (a further request gets HTTP `429` with `Retry-After`), and caches results in memory. The limits and cache are per process: behind several instances, the total can reach N requests per second, so use your own geocoder there.
+
+**Privacy.** Nothing is loaded from a third party until someone uses the map. The SDK shows a button, and only a click on it loads Leaflet and requests map tiles from `map.tileUrl`. At that point the visitor's browser contacts the tile server, which sees their IP address and the map area they view. The admin submission view works the same way: tiles load only after **Show map** is clicked. Geocoding never reaches a third party from the visitor's browser: your server forwards only the typed address, under your User-Agent. If that is still too much for your privacy policy, point both URLs at servers you run.
+
+**Admin Content Security Policy.** Strapi's default CSP blocks images from other hosts, so the map in the submission view stays blank until you allow your tile host in `config/middlewares.js`:
+
+```js
+{
+  name: 'strapi::security',
+  config: {
+    contentSecurityPolicy: {
+      directives: {
+        'img-src': ["'self'", 'data:', 'blob:', 'market-assets.strapi.io', 'tile.openstreetmap.org'],
+      },
+    },
+  },
+},
+```
 
 ### Site URL and license activations
 

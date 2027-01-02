@@ -2,6 +2,7 @@ import type { Core } from '@strapi/strapi';
 
 import { APPROVAL_STATUSES, type ApprovalStatus } from '../services/submission';
 import { recordExport, recordGateHit } from '../utils/telemetry-record';
+import { publicMapSettings } from '../utils/address-map';
 
 /**
  * Koa context interface for submission controller methods
@@ -158,7 +159,9 @@ const submissionController = ({ strapi }: { strapi: Core.Strapi }) => ({
         submission.status = 'read';
       }
 
-      return { data: submission };
+      // Tile settings for the address-field map in the submission view.
+      const { tileUrl, attribution } = publicMapSettings(strapi);
+      return { data: submission, meta: { map: { tileUrl, attribution } } };
     } catch (error) {
       strapi.log.error('[FormFlow] Error fetching submission:', error);
       ctx.throw(500, 'Failed to fetch submission');

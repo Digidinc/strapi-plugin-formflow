@@ -3,8 +3,13 @@ import { randomBytes } from 'crypto';
 import type { Core } from '@strapi/strapi';
 
 import { MIN_SAVE_RESUME_EXPIRY_DAYS } from '../config';
-import { isEmptyValue, partitionFieldsByVisibility } from '../utils/validation-rules';
+import {
+  isEmptyValue,
+  parseAddressValue,
+  partitionFieldsByVisibility,
+} from '../utils/validation-rules';
 import { resolveFormulas } from '../utils/formula';
+import { ADDRESS_PINS_FIELD, isMapAddressField, pinsKeyIsControl } from '../utils/address-map';
 import type { ValidatableField, UploadedFileMeta, UploadedFilesMap } from './validation';
 
 /**
@@ -50,6 +55,8 @@ const PLUGIN_CONFIG_ID = 'plugin::formflow';
  * from submission data before validation/storage, like the honeypot field.
  */
 export const STEP_INDICATOR_FIELD = '_step';
+
+export { ADDRESS_PINS_FIELD };
 
 /**
  * Submission status values. `draft` marks a partial (save & resume) record that
@@ -365,6 +372,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param metadata - Client metadata (IP, user agent, etc.)
    * @param files - Uploaded files keyed by field name (from multipart parser).
    *   Optional so plain JSON submissions keep working unchanged.
+   * @param options.multipart - The body was multipart, so the address fields
+   *   named in {@link ADDRESS_PINS_FIELD} arrive as JSON text (nothing else, and
+   *   nothing in JSON bodies, is decoded).
    * @returns Submission result with success message/redirect
    * @throws ValidationError if validation fails
    * @throws Error if form not found or inactive
@@ -373,7 +383,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     slug: string,
     data: Record<string, unknown>,
     metadata: SubmissionMetadata,
-    files: UploadedFilesMap = {}
+    files: UploadedFilesMap = {},
+    options: { multipart?: boolean } = {}
   ): Promise<SubmissionResult> {
     const formService = strapi.plugin('formflow').service('form');
     const validationService = strapi.plugin('formflow').service('validation');
@@ -396,6 +407,16 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // validate-only step check (see validateStep) and must never be validated
     // against form fields or persisted, even if a full submission includes it.
     delete submissionData[STEP_INDICATOR_FIELD];
+    // The pins marker is a control key unless the form has a real field of that
+    // exact name, or uses it as the honeypot name (both only on forms saved before
+    // the name was reserved): then it keeps that meaning.
+    const pinsIsControlKey = pinsKeyIsControl(form);
+    const pinnedAddresses = new Set(
+      pinsIsControlKey
+        ? [submissionData[ADDRESS_PINS_FIELD]].flat().filter((name) => typeof name === 'string')
+        : []
+    );
+    if (pinsIsControlKey) delete submissionData[ADDRESS_PINS_FIELD];
 
     // Spam handling (honeypot + reCAPTCHA) lives in the spam-check middleware,
     // which runs before this controller/service. Defensively strip the honeypot
@@ -406,6 +427,17 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     }
 
     const formFields = form.fields || [];
+    for (const field of formFields) {
+      // Decode only a map address field (stored schema) that the marker lists.
+      if (
+        options.multipart &&
+        isMapAddressField(field) &&
+        pinnedAddresses.has(field.name) &&
+        field.name in submissionData
+      ) {
+        submissionData[field.name] = parseAddressValue(submissionData[field.name]);
+      }
+    }
     const visibilityData = { ...submissionData };
     for (const field of formFields) {
       if (field.type === 'file') {
@@ -668,6 +700,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Work on a copy with control/spam fields stripped, mirroring submit().
     const submissionData = { ...data };
     delete submissionData[STEP_INDICATOR_FIELD];
+    if (pinsKeyIsControl(form)) {
+      delete submissionData[ADDRESS_PINS_FIELD];
+    }
 
     if (settings?.spam?.honeypot) {
       const honeypotFieldName = settings.spam.honeypotFieldName || '_gotcha';
@@ -1367,6 +1402,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // fields exactly as a full submit would, so neither is ever persisted.
     const draftData = { ...partialData };
     delete draftData[STEP_INDICATOR_FIELD];
+    if (pinsKeyIsControl(form)) {
+      delete draftData[ADDRESS_PINS_FIELD];
+    }
 
     if (form.settings?.spam?.honeypot) {
       const honeypotFieldName = form.settings.spam.honeypotFieldName || '_gotcha';
