@@ -110,7 +110,10 @@ export const FieldEditor = ({ field, allFields, isOpen, onChange, onClose }: Fie
   const formulaSources = useMemo(
     () =>
       allFields
-        .filter((f) => f.id !== field?.id && FORMULA_SOURCE_TYPES.includes(f.type))
+        // A digits-only name reads as a number in a formula, so it is not offered.
+        .filter(
+          (f) => f.id !== field?.id && FORMULA_SOURCE_TYPES.includes(f.type) && /\D/.test(f.name)
+        )
         .map((f) => f.name),
     [allFields, field]
   );

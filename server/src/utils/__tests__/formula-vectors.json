@@ -1,0 +1,744 @@
+{
+ "_comment": "Shared formula test vectors. An identical copy lives in the FormFlow plugin (server/src/utils/__tests__/formula-vectors.json) and in @formflowjs/core (packages/core/src/__fixtures__/formula-vectors.json); both test suites run it. Change both together.",
+ "evaluate": [
+  [
+   "1 + 2 * 3",
+   {},
+   7
+  ],
+  [
+   "(1 + 2) * 3",
+   {},
+   9
+  ],
+  [
+   "10 - 4 - 3",
+   {},
+   3
+  ],
+  [
+   "12 / 4 / 3",
+   {},
+   1
+  ],
+  [
+   "-a + +b",
+   {
+    "a": 2,
+    "b": 5
+   },
+   3
+  ],
+  [
+   "--2",
+   {},
+   2
+  ],
+  [
+   "0.1 + 0.2",
+   {},
+   0.3
+  ],
+  [
+   ".5 * 4",
+   {},
+   2
+  ],
+  [
+   "a * b",
+   {
+    "a": "3",
+    "b": " 2.5 "
+   },
+   7.5
+  ],
+  [
+   "min(a, b, 7)",
+   {
+    "a": 4,
+    "b": 9
+   },
+   4
+  ],
+  [
+   "MAX(a, b)",
+   {
+    "a": 4,
+    "b": 9
+   },
+   9
+  ],
+  [
+   "round(2.5)",
+   {},
+   3
+  ],
+  [
+   "round(-2.5)",
+   {},
+   -3
+  ],
+  [
+   "round(1.005, 2)",
+   {},
+   1.01
+  ],
+  [
+   "round(a, 1)",
+   {
+    "a": 2.449
+   },
+   2.4
+  ],
+  [
+   "round(1, 11)",
+   {},
+   null
+  ],
+  [
+   "round(1, 1.5)",
+   {},
+   null
+  ],
+  [
+   "if(a > 10, a * 0.9, a)",
+   {
+    "a": 20
+   },
+   18
+  ],
+  [
+   "if(a > 10, a * 0.9, a)",
+   {
+    "a": 5
+   },
+   5
+  ],
+  [
+   "(a >= 1) + (a == 1) + (a != 1) + (a < 1) + (a <= 1)",
+   {
+    "a": 1
+   },
+   3
+  ],
+  [
+   "if(0.1 + 0.2 == 0.3, 1, 0)",
+   {},
+   1
+  ],
+  [
+   "-0 * 5",
+   {},
+   0
+  ],
+  [
+   "a + b",
+   {
+    "a": 4
+   },
+   4
+  ],
+  [
+   "a + b",
+   {
+    "a": 4,
+    "b": ""
+   },
+   4
+  ],
+  [
+   "a + b",
+   {
+    "a": 4,
+    "b": null
+   },
+   4
+  ],
+  [
+   "a + b",
+   {
+    "a": 4,
+    "b": "abc"
+   },
+   null
+  ],
+  [
+   "a + b",
+   {
+    "a": 4,
+    "b": true
+   },
+   null
+  ],
+  [
+   "a + b",
+   {
+    "a": 4,
+    "b": [
+     "1"
+    ]
+   },
+   null
+  ],
+  [
+   "a + b",
+   {
+    "a": 4,
+    "b": "Infinity"
+   },
+   null
+  ],
+  [
+   "a / b",
+   {
+    "a": 4,
+    "b": 0
+   },
+   null
+  ],
+  [
+   "a / b",
+   {
+    "a": 4
+   },
+   null
+  ],
+  [
+   "if(b == 0, 0, a / b)",
+   {
+    "a": 4,
+    "b": 0
+   },
+   0
+  ],
+  [
+   "if(a, 1, 2)",
+   {
+    "a": "x"
+   },
+   null
+  ],
+  [
+   "min(1, a)",
+   {
+    "a": "x"
+   },
+   null
+  ],
+  [
+   "a * 10",
+   {
+    "a": 1e+308
+   },
+   null
+  ],
+  [
+   "a",
+   {
+    "a": 1.7976931348623157e+308
+   },
+   null
+  ],
+  [
+   "a == a",
+   {
+    "a": 1.7976931348623157e+308
+   },
+   null
+  ],
+  [
+   "if(a > 0, 1, 2)",
+   {
+    "a": 1.7976931348623157e+308
+   },
+   null
+  ],
+  [
+   "a - a",
+   {
+    "a": 1.7976931348623157e+308
+   },
+   0
+  ],
+  [
+   "round(a, 10)",
+   {
+    "a": 1e+300
+   },
+   null
+  ],
+  [
+   "a",
+   {
+    "constructor": 5
+   },
+   0
+  ]
+ ],
+ "invalid": [
+  "",
+  "   ",
+  "a +",
+  "(a",
+  "a b",
+  "a = 1",
+  "a < b < c",
+  "1.2.3",
+  "a.b",
+  "a ^ 2",
+  "alert(1)",
+  "constructor(1)",
+  "if(1, 2)",
+  "round()",
+  "min()",
+  "process.exit()",
+  "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "min(1, 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999)",
+  "if(1, 2, 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999)"
+ ],
+ "resolve": [
+  {
+   "name": "order: fee hidden unless express, discount branch",
+   "fields": [
+    {
+     "id": "qty",
+     "type": "number",
+     "name": "qty",
+     "label": "qty"
+    },
+    {
+     "id": "price",
+     "type": "number",
+     "name": "price",
+     "label": "price"
+    },
+    {
+     "id": "express",
+     "type": "radio",
+     "name": "express",
+     "label": "express"
+    },
+    {
+     "id": "fee",
+     "type": "number",
+     "name": "fee",
+     "label": "fee",
+     "conditional": {
+      "field": "express",
+      "operator": "equals",
+      "value": "yes"
+     }
+    },
+    {
+     "id": "total",
+     "type": "calculated",
+     "name": "total",
+     "label": "total",
+     "attributes": {
+      "formula": "if(qty >= 10, round(qty * price * 0.9, 2), qty * price) + fee"
+     }
+    },
+    {
+     "id": "per_item",
+     "type": "calculated",
+     "name": "per_item",
+     "label": "per_item",
+     "attributes": {
+      "formula": "round(total / qty, 2)"
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "qty": "3",
+      "price": "12.5",
+      "express": "no",
+      "fee": "4",
+      "total": 1,
+      "per_item": 999
+     },
+     {
+      "total": 37.5,
+      "per_item": 12.5
+     }
+    ],
+    [
+     {
+      "qty": "10",
+      "price": "12.5",
+      "express": "yes",
+      "fee": "4"
+     },
+     {
+      "total": 116.5,
+      "per_item": 11.65
+     }
+    ],
+    [
+     {
+      "qty": "0",
+      "price": "12.5"
+     },
+     {
+      "total": 0,
+      "per_item": null
+     }
+    ]
+   ]
+  },
+  {
+   "name": "six-level chain: each input shown only when the previous total is 1",
+   "fields": [
+    {
+     "id": "switch",
+     "type": "radio",
+     "name": "switch",
+     "label": "switch"
+    },
+    {
+     "id": "x1",
+     "type": "number",
+     "name": "x1",
+     "label": "x1",
+     "conditional": {
+      "field": "switch",
+      "operator": "equals",
+      "value": "on"
+     }
+    },
+    {
+     "id": "c1",
+     "type": "calculated",
+     "name": "c1",
+     "label": "c1",
+     "attributes": {
+      "formula": "x1"
+     }
+    },
+    {
+     "id": "x2",
+     "type": "number",
+     "name": "x2",
+     "label": "x2",
+     "conditional": {
+      "field": "c1",
+      "operator": "equals",
+      "value": "1"
+     }
+    },
+    {
+     "id": "c2",
+     "type": "calculated",
+     "name": "c2",
+     "label": "c2",
+     "attributes": {
+      "formula": "x2"
+     }
+    },
+    {
+     "id": "x3",
+     "type": "number",
+     "name": "x3",
+     "label": "x3",
+     "conditional": {
+      "field": "c2",
+      "operator": "equals",
+      "value": "1"
+     }
+    },
+    {
+     "id": "c3",
+     "type": "calculated",
+     "name": "c3",
+     "label": "c3",
+     "attributes": {
+      "formula": "x3"
+     }
+    },
+    {
+     "id": "x4",
+     "type": "number",
+     "name": "x4",
+     "label": "x4",
+     "conditional": {
+      "field": "c3",
+      "operator": "equals",
+      "value": "1"
+     }
+    },
+    {
+     "id": "c4",
+     "type": "calculated",
+     "name": "c4",
+     "label": "c4",
+     "attributes": {
+      "formula": "x4"
+     }
+    },
+    {
+     "id": "x5",
+     "type": "number",
+     "name": "x5",
+     "label": "x5",
+     "conditional": {
+      "field": "c4",
+      "operator": "equals",
+      "value": "1"
+     }
+    },
+    {
+     "id": "c5",
+     "type": "calculated",
+     "name": "c5",
+     "label": "c5",
+     "attributes": {
+      "formula": "x5"
+     }
+    },
+    {
+     "id": "x6",
+     "type": "number",
+     "name": "x6",
+     "label": "x6",
+     "conditional": {
+      "field": "c5",
+      "operator": "equals",
+      "value": "1"
+     }
+    },
+    {
+     "id": "c6",
+     "type": "calculated",
+     "name": "c6",
+     "label": "c6",
+     "attributes": {
+      "formula": "x6"
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "x1": 1,
+      "x2": 1,
+      "x3": 1,
+      "x4": 1,
+      "x5": 1,
+      "x6": 1,
+      "switch": "on"
+     },
+     {
+      "c1": 1,
+      "c2": 1,
+      "c3": 1,
+      "c4": 1,
+      "c5": 1,
+      "c6": 1
+     }
+    ],
+    [
+     {
+      "x1": 1,
+      "x2": 1,
+      "x3": 1,
+      "x4": 1,
+      "x5": 1,
+      "x6": 1,
+      "switch": "off"
+     },
+     {
+      "c1": 0,
+      "c2": 0,
+      "c3": 0,
+      "c4": 0,
+      "c5": 0,
+      "c6": 0
+     }
+    ],
+    [
+     {
+      "x1": 1,
+      "x2": 1,
+      "x3": 1,
+      "x4": 1,
+      "x5": 1,
+      "x6": 1,
+      "switch": "off",
+      "c5": 1
+     },
+     {
+      "c1": 0,
+      "c2": 0,
+      "c3": 0,
+      "c4": 0,
+      "c5": 0,
+      "c6": 0
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a condition reads a computed total",
+   "fields": [
+    {
+     "id": "price",
+     "type": "number",
+     "name": "price",
+     "label": "price"
+    },
+    {
+     "id": "total",
+     "type": "calculated",
+     "name": "total",
+     "label": "total",
+     "attributes": {
+      "formula": "price * 2"
+     }
+    },
+    {
+     "id": "bonus",
+     "type": "number",
+     "name": "bonus",
+     "label": "bonus",
+     "conditional": {
+      "field": "total",
+      "operator": "equals",
+      "value": "100"
+     }
+    },
+    {
+     "id": "grand",
+     "type": "calculated",
+     "name": "grand",
+     "label": "grand",
+     "attributes": {
+      "formula": "total + bonus"
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "price": 50,
+      "bonus": 5
+     },
+     {
+      "total": 100,
+      "grand": 105
+     }
+    ],
+    [
+     {
+      "price": 40,
+      "bonus": 5,
+      "total": 100
+     },
+     {
+      "total": 80,
+      "grand": 80
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a cycle through a formula and a condition gives no value",
+   "fields": [
+    {
+     "id": "total",
+     "type": "calculated",
+     "name": "total",
+     "label": "total",
+     "attributes": {
+      "formula": "fee"
+     }
+    },
+    {
+     "id": "fee",
+     "type": "number",
+     "name": "fee",
+     "label": "fee",
+     "conditional": {
+      "field": "total",
+      "operator": "equals",
+      "value": "0"
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "fee": 10,
+      "total": 0
+     },
+     {
+      "total": null
+     }
+    ]
+   ]
+  },
+  {
+   "name": "hidden calculated field",
+   "fields": [
+    {
+     "id": "show",
+     "type": "radio",
+     "name": "show",
+     "label": "show"
+    },
+    {
+     "id": "a",
+     "type": "number",
+     "name": "a",
+     "label": "a"
+    },
+    {
+     "id": "part",
+     "type": "calculated",
+     "name": "part",
+     "label": "part",
+     "attributes": {
+      "formula": "a * 2"
+     },
+     "conditional": {
+      "field": "show",
+      "operator": "equals",
+      "value": "yes"
+     }
+    },
+    {
+     "id": "sum",
+     "type": "calculated",
+     "name": "sum",
+     "label": "sum",
+     "attributes": {
+      "formula": "part + 1"
+     }
+    }
+   ],
+   "cases": [
+    [
+     {
+      "show": "yes",
+      "a": 3
+     },
+     {
+      "part": 6,
+      "sum": 7
+     }
+    ],
+    [
+     {
+      "show": "no",
+      "a": 3,
+      "part": 6
+     },
+     {
+      "part": null,
+      "sum": 1
+     }
+    ]
+   ]
+  }
+ ]
+}

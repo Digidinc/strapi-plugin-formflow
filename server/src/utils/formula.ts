@@ -19,7 +19,8 @@
  * A comparison is 1 when true, 0 when false; a condition is true when non-zero.
  *
  * Values: an empty input (missing, null, blank) counts as 0, and so does a
- * field hidden by its conditional rule. A non-numeric input, a division by
+ * field hidden by its conditional rule (fields are resolved in dependency order
+ * over formulas and conditions, so visibility is always final first). A non-numeric input, a division by
  * zero, an overflow or an input formula with no value makes the whole result
  * "no value" (null). Results are rounded to 15 significant digits so
  * 0.1 + 0.2 gives 0.3.
@@ -58,6 +59,7 @@ export interface FormulaField {
   type?: string;
   name: string;
   attributes?: Record<string, unknown> | null;
+  conditional?: { field?: unknown } | null;
 }
 
 export interface FormulaIssue {
@@ -98,8 +100,12 @@ function tokenize(source: string): Token[] {
     WORD.lastIndex = i;
     const word = WORD.exec(source)?.[0];
     if (word) {
-      if (NUMBER.test(word)) tokens.push({ type: 'num', value: Number(word) });
-      else if (NAME.test(word)) tokens.push({ type: 'name', value: word });
+      if (NUMBER.test(word)) {
+        const value = Number(word);
+        if (!Number.isFinite(value))
+          throw new FormulaSyntaxError(`"${word.slice(0, 20)}…" is too large.`);
+        tokens.push({ type: 'num', value });
+      } else if (NAME.test(word)) tokens.push({ type: 'name', value: word });
       else throw new FormulaSyntaxError(`"${word}" is not a number or a field name.`);
       i += word.length;
       continue;
@@ -250,11 +256,17 @@ export function parseFormula(source: unknown): FormulaParseResult {
 
 const finite = (value: number): number => (Number.isFinite(value) ? value : NaN);
 /** 15 significant digits: hides binary noise such as 0.1 + 0.2 = 0.30000000000000004. */
-const normalize = (value: number): number => Number(value.toPrecision(15));
+const normalize = (value: number): number => finite(Number(value.toPrecision(15)));
 
-const compare = (op: BinaryOp, a: number, b: number): boolean => {
+/** 1 or 0, or NaN when an operand does not survive rounding. */
+const compare = (op: BinaryOp, a: number, b: number): number => {
   const x = normalize(a);
   const y = normalize(b);
+  if (Number.isNaN(x) || Number.isNaN(y)) return NaN;
+  return compareRounded(op, x, y) ? 1 : 0;
+};
+
+const compareRounded = (op: BinaryOp, x: number, y: number): boolean => {
   switch (op) {
     case '==':
       return x === y;
@@ -294,7 +306,7 @@ function evaluateNode(node: FormulaNode, read: (name: string) => number): number
         case '/':
           return b === 0 ? NaN : finite(a / b);
         default:
-          return compare(node.op, a, b) ? 1 : 0;
+          return compare(node.op, a, b);
       }
     }
     case 'call': {
@@ -318,8 +330,8 @@ function evaluateNode(node: FormulaNode, read: (name: string) => number): number
 
 /** A finite result rounded to 15 significant digits, or null for "no value". */
 export function evaluateFormula(ast: FormulaNode, read: (name: string) => number): number | null {
-  const value = evaluateNode(ast, read);
-  return Number.isFinite(value) ? normalize(value) || 0 : null;
+  const value = normalize(evaluateNode(ast, read));
+  return Number.isFinite(value) ? value || 0 : null;
 }
 
 /** Read a submitted value as a formula number: blank is 0, junk is NaN. */
@@ -341,82 +353,142 @@ const own = (values: Record<string, unknown>, name: string): unknown =>
   Object.prototype.hasOwnProperty.call(values, name) ? values[name] : undefined;
 
 /**
- * Compute every calculated field that has a formula: field name -> number, or
- * null for "no value". When `visible` is given, fields outside it read as empty.
- * Cycles and invalid formulas (rejected at save time) also give null.
+ * The fields each field depends on: its conditional source and, for a formula
+ * field, the fields its formula reads. Self edges and unknown names are left out
+ * (they are reported separately).
  */
-export function computeFormulaValues(
-  fields: FormulaField[],
-  values: Record<string, unknown>,
-  visible?: Set<string>
-): Map<string, number | null> {
-  const byName = new Map(fields.map((field) => [field.name, field] as const));
-  const results = new Map<string, number | null>();
-  const inProgress = new Set<string>();
-
-  const read = (name: string): number => {
-    const field = byName.get(name);
-    if (!field || !FORMULA_SOURCE_TYPES.includes(field.type ?? '')) return NaN;
-    if (visible && !visible.has(name)) return 0;
-    if (fieldFormula(field)) return compute(field) ?? NaN;
-    return toFormulaNumber(own(values, name));
-  };
-
-  const compute = (field: FormulaField): number | null => {
-    if (results.has(field.name)) return results.get(field.name) ?? null;
-    if (inProgress.has(field.name)) return null;
-    inProgress.add(field.name);
-    const parsed = parseFormula(fieldFormula(field));
-    const result = parsed.ok ? evaluateFormula(parsed.ast, read) : null;
-    inProgress.delete(field.name);
-    results.set(field.name, result);
-    return result;
-  };
-
+function dependencies(fields: FormulaField[]): Map<string, string[]> {
+  const names = new Set(fields.map((field) => field.name));
+  const deps = new Map<string, string[]>();
   for (const field of fields) {
-    if (fieldFormula(field)) compute(field);
+    const found = new Set<string>();
+    const source = field.conditional?.field;
+    if (typeof source === 'string') found.add(source);
+    const formula = fieldFormula(field);
+    const parsed = formula ? parseFormula(formula) : undefined;
+    if (parsed?.ok) for (const ref of parsed.refs) found.add(ref);
+    found.delete(field.name);
+    deps.set(
+      field.name,
+      [...found].filter((name) => names.has(name))
+    );
   }
-  return results;
+  return deps;
 }
 
 /**
- * Final formula results for a submission. Visibility can depend on computed
- * values and formulas read hidden inputs as empty, so both are recomputed until
- * the visible set stops changing (at most 5 rounds). A hidden calculated field
- * gets null. Empty when the form has no formulas.
+ * Kahn's algorithm: names in dependency order, plus the names that never become
+ * ready (members of a cycle or downstream of one). Iterative, so a long chain
+ * of fields never grows the call stack.
+ */
+function dependencyOrder(deps: Map<string, string[]>): { order: string[]; stuck: Set<string> } {
+  const waiting = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  for (const [name, needs] of deps) {
+    waiting.set(name, needs.length);
+    for (const need of needs) dependents.set(need, [...(dependents.get(need) ?? []), name]);
+  }
+  const ready = [...deps.keys()].filter((name) => waiting.get(name) === 0);
+  const order: string[] = [];
+  while (ready.length > 0) {
+    const name = ready.shift()!;
+    order.push(name);
+    for (const next of dependents.get(name) ?? []) {
+      const left = (waiting.get(next) ?? 0) - 1;
+      waiting.set(next, left);
+      if (left === 0) ready.push(next);
+    }
+  }
+  const done = new Set(order);
+  return { order, stuck: new Set([...deps.keys()].filter((name) => !done.has(name))) };
+}
+
+/**
+ * Final formula results for a submission (or the SDK's live values): field name
+ * -> number, or null for "no value". Fields are resolved once, in dependency
+ * order over formula references and conditional sources, so every formula sees
+ * the final value and visibility of everything it depends on: a hidden input
+ * reads as empty and a hidden calculated field gets null. Formulas caught in a
+ * cycle (rejected at save time) get null. Empty when the form has no formulas.
  */
 export function resolveFormulas<F extends FormulaField>(
   fields: F[],
   values: Record<string, unknown>,
   visibleFields: (fields: F[], values: Record<string, unknown>) => F[]
 ): Map<string, number | null> {
-  if (!fields.some((field) => fieldFormula(field))) return new Map();
-  let results = computeFormulaValues(fields, values);
-  let visible = new Set<string>();
-  for (let round = 0; round < 5; round += 1) {
-    const merged = { ...values };
-    for (const [name, result] of results) merged[name] = result;
-    const next = new Set(visibleFields(fields, merged).map((field) => field.name));
-    const settled =
-      round > 0 && next.size === visible.size && [...next].every((n) => visible.has(n));
-    visible = next;
-    if (settled) break;
-    results = computeFormulaValues(fields, values, visible);
+  const formulaFields = fields.filter((field) => fieldFormula(field));
+  if (formulaFields.length === 0) return new Map();
+  const byName = new Map(fields.map((field) => [field.name, field] as const));
+  const results = new Map<string, number | null>();
+  // Client values of formula fields are never read, not even for visibility.
+  const current: Record<string, unknown> = { ...values };
+  for (const field of formulaFields) current[field.name] = null;
+  const visibleNow = () => new Set(visibleFields(fields, current).map((field) => field.name));
+
+  const { order } = dependencyOrder(dependencies(fields));
+  for (const name of order) {
+    const field = byName.get(name);
+    const formula = field && fieldFormula(field);
+    if (!formula) continue;
+    // Everything this formula reads, and everything their visibility depends on,
+    // comes earlier in the order and is final.
+    const visible = visibleNow();
+    const read = (ref: string): number => {
+      const source = byName.get(ref);
+      if (!source || !FORMULA_SOURCE_TYPES.includes(source.type ?? '')) return NaN;
+      if (!visible.has(ref)) return 0;
+      if (fieldFormula(source)) return results.get(ref) ?? NaN;
+      return toFormulaNumber(own(values, ref));
+    };
+    const parsed = parseFormula(formula);
+    const result = parsed.ok ? evaluateFormula(parsed.ast, read) : null;
+    results.set(name, result);
+    current[name] = result;
   }
-  for (const name of results.keys()) if (!visible.has(name)) results.set(name, null);
+
+  const visible = visibleNow();
+  for (const field of formulaFields) {
+    if (!results.has(field.name) || !visible.has(field.name)) results.set(field.name, null);
+  }
   return results;
 }
 
+/** A path name -> ... -> name inside `within`, or undefined (iterative BFS). */
+function cycleThrough(
+  name: string,
+  deps: Map<string, string[]>,
+  within: Set<string>
+): string[] | undefined {
+  const parent = new Map<string, string>();
+  const queue = [name];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const next of deps.get(current) ?? []) {
+      if (!within.has(next)) continue;
+      if (next === name) {
+        const path = [current];
+        while (path[0] !== name) path.unshift(parent.get(path[0])!);
+        return [...path, name];
+      }
+      if (!parent.has(next)) {
+        parent.set(next, current);
+        queue.push(next);
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
- * Config problems of every calculated field's formula: syntax, unknown or
- * non-numeric fields, self references and cycles between formulas.
+ * Config problems of every calculated field's formula: syntax, unknown,
+ * non-numeric or numeric-named fields, self references, and cycles through
+ * formulas and conditional rules together.
  */
 export function formulaIssues(fields: FormulaField[]): FormulaIssue[] {
   const byName = new Map(fields.map((field) => [field.name, field] as const));
   const issues: FormulaIssue[] = [];
   const add = (field: FormulaField, message: string) =>
     issues.push({ fieldId: field.id, fieldName: field.name, message });
-  const edges = new Map<string, string[]>();
 
   for (const field of fields) {
     const raw = field.type === 'calculated' ? field.attributes?.formula : undefined;
@@ -436,36 +508,20 @@ export function formulaIssues(fields: FormulaField[]): FormulaIssue[] {
         add(field, `Field "${ref}" (${source.type}) cannot be used in a formula.`);
       }
     }
-    edges.set(
-      field.name,
-      parsed.refs.filter((ref) => ref !== field.name && byName.get(ref)?.type === 'calculated')
-    );
-  }
-
-  const state = new Map<string, 'visiting' | 'done'>();
-  const path: string[] = [];
-  const reported = new Set<string>();
-  const visit = (name: string) => {
-    state.set(name, 'visiting');
-    path.push(name);
-    for (const next of edges.get(name) ?? []) {
-      if (!edges.has(next)) continue;
-      if (state.get(next) === 'visiting') {
-        const cycle = [...path.slice(path.indexOf(next)), next];
-        for (const member of cycle.slice(0, -1)) {
-          if (reported.has(member)) continue;
-          reported.add(member);
-          add(byName.get(member)!, `Formulas form a cycle: ${cycle.join(' → ')}.`);
-        }
-      } else if (!state.has(next)) {
-        visit(next);
+    // A field named like a number ("2027") cannot be referenced: the name reads as a constant.
+    for (const word of new Set(String(raw).match(/[A-Za-z0-9_.]+/g) ?? [])) {
+      if (NUMBER.test(word) && byName.has(word)) {
+        add(field, `"${word}" reads as a number, not the field "${word}". Rename that field.`);
       }
     }
-    path.pop();
-    state.set(name, 'done');
-  };
-  for (const name of edges.keys()) {
-    if (!state.has(name)) visit(name);
+  }
+
+  const deps = dependencies(fields);
+  const { stuck } = dependencyOrder(deps);
+  for (const field of fields) {
+    if (!fieldFormula(field) || !stuck.has(field.name)) continue;
+    const cycle = cycleThrough(field.name, deps, stuck);
+    if (cycle) add(field, `Formulas and conditions form a cycle: ${cycle.join(' → ')}.`);
   }
   return issues;
 }

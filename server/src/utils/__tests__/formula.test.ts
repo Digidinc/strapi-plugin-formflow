@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   FORMULA_MAX_DEPTH,
   FORMULA_MAX_LENGTH,
-  computeFormulaValues,
   formulaConfigError,
   formulaIssues,
   parseFormula,
@@ -12,6 +11,7 @@ import {
   type FormulaField,
 } from '../formula';
 import { partitionFieldsByVisibility } from '../validation-rules';
+import vectors from './formula-vectors.json';
 import formService from '../../services/form';
 import submissionService, { type SubmittableForm } from '../../services/submission';
 import validationService from '../../services/validation';
@@ -25,9 +25,15 @@ const calc = (name: string, formula: unknown, extra: Partial<FormulaField> = {})
 });
 const num = (name: string, type = 'number'): FormulaField => ({ id: name, type, name });
 
+/** Resolve formulas with every field visible, or only the names in `visible`. */
+const compute = (fields: FormulaField[], values: Record<string, unknown>, visible?: Set<string>) =>
+  resolveFormulas(fields, values, (all) =>
+    visible ? all.filter((field) => visible.has(field.name)) : all
+  );
+
 /** Evaluate one formula over number fields a, b, c (and any value in `values`). */
 const run = (formula: string, values: Record<string, unknown> = {}) =>
-  computeFormulaValues([num('a'), num('b'), num('c'), calc('out', formula)], values).get('out');
+  compute([num('a'), num('b'), num('c'), calc('out', formula)], values).get('out');
 
 // ---- arithmetic, precedence, functions ----
 assert.equal(run('1 + 2 * 3'), 7);
@@ -122,32 +128,32 @@ assert.deepEqual((parseFormula('2nd_item + 2') as { refs: string[] }).refs, ['2n
     calc('subtotal', 'qty * price'),
     calc('total', 'subtotal * 1.2'),
   ];
-  const results = computeFormulaValues(fields, { qty: 2, price: 5, subtotal: 999, total: 1 });
+  const results = compute(fields, { qty: 2, price: 5, subtotal: 999, total: 1 });
   assert.equal(results.get('subtotal'), 10, 'client values of formula fields are ignored');
   assert.equal(results.get('total'), 12);
   const visible = new Set(['price', 'subtotal', 'total']);
   assert.equal(
-    computeFormulaValues(fields, { qty: 2, price: 5 }, visible).get('total'),
+    compute(fields, { qty: 2, price: 5 }, visible).get('total'),
     0,
     'a hidden input reads as empty'
   );
   assert.equal(
-    computeFormulaValues([calc('x', 'y + 1'), calc('y', 'x + 1')], {}).get('x'),
+    compute([calc('x', 'y + 1'), calc('y', 'x + 1')], {}).get('x'),
     null,
     'cycle: no value'
   );
   assert.equal(
-    computeFormulaValues([calc('legacy', ''), calc('x', 'legacy * 2')], { legacy: '4' }).get('x'),
+    compute([calc('legacy', ''), calc('x', 'legacy * 2')], { legacy: '4' }).get('x'),
     8,
     'a formula-less calculated field is read as submitted'
   );
   assert.equal(
-    computeFormulaValues([{ type: 'text', name: 't' }, calc('x', 't')], { t: '4' }).get('x'),
+    compute([{ type: 'text', name: 't' }, calc('x', 't')], { t: '4' }).get('x'),
     null,
     'non-numeric field types are never read'
   );
   assert.equal(
-    computeFormulaValues([num('a'), calc('bad', 'a / 0'), calc('x', 'bad + 1')], { a: 1 }).get('x'),
+    compute([num('a'), calc('bad', 'a / 0'), calc('x', 'bad + 1')], { a: 1 }).get('x'),
     null,
     '"no value" propagates'
   );
@@ -237,6 +243,69 @@ assert.deepEqual((parseFormula('2nd_item + 2') as { refs: string[] }).refs, ['2n
     formulaConfigError([calc('x', 'nope')]),
     'Calculated field "x": Unknown field "nope".'
   );
+}
+
+// ---- shared vectors (identical copy run by @formflowjs/core) ----
+for (const [formula, values, expected] of vectors.evaluate as unknown as Array<
+  [string, Record<string, unknown>, number | null]
+>) {
+  assert.equal(run(formula, values), expected, `${formula} with ${JSON.stringify(values)}`);
+}
+for (const formula of vectors.invalid) {
+  assert.equal(
+    parseFormula(formula).ok,
+    false,
+    `expected "${formula.slice(0, 30)}" to be rejected`
+  );
+}
+for (const group of vectors.resolve as unknown as Array<{
+  name: string;
+  fields: any[];
+  cases: Array<[Record<string, unknown>, Record<string, unknown>]>;
+}>) {
+  for (const [values, expected] of group.cases) {
+    const results = resolveFormulas(
+      group.fields,
+      values,
+      (all, current) => partitionFieldsByVisibility(all, current).visible
+    );
+    assert.deepEqual(
+      Object.fromEntries(Object.keys(expected).map((name) => [name, results.get(name)])),
+      expected,
+      `${group.name}: ${JSON.stringify(values)}`
+    );
+  }
+}
+
+// ---- review regressions ----
+{
+  // Overflow never reaches storage: literals must be finite and rounding cannot overflow.
+  assert.match((parseFormula(`1${'0'.repeat(400)}`) as { error: string }).error, /too large/);
+  assert.equal(run('a', { a: Number.MAX_VALUE }), null);
+
+  // A field named like a number would silently turn a reference into a constant.
+  const renamed = [num('2027'), num('price'), calc('total', '2027 * price')];
+  assert.match(formulaConfigError(renamed) ?? '', /"2027" reads as a number/);
+
+  // Cycles through a formula and a condition are rejected at save time.
+  const mixed = [
+    calc('total', 'fee'),
+    { ...num('fee'), conditional: { field: 'total', operator: 'equals', value: '0' } },
+  ];
+  assert.match(
+    formulaConfigError(mixed) ?? '',
+    /Formulas and conditions form a cycle: total → fee → total/
+  );
+  assert.equal(
+    formulaConfigError([num('a'), calc('t', 'a'), { ...num('b'), conditional: { field: 't' } }]),
+    null
+  );
+
+  // Long chains resolve iteratively (no recursion across fields).
+  const chain: FormulaField[] = [num('c0')];
+  for (let i = 1; i <= 3000; i += 1) chain.push(calc(`c${i}`, `c${i - 1} + 1`));
+  assert.equal(compute(chain, { c0: 1 }).get('c3000'), 3001);
+  assert.equal(formulaIssues(chain).length, 0);
 }
 
 // ---- rename ----
