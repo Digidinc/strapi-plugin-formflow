@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import config from '../../config';
 import publicController from '../../controllers/public';
 import { tilesAround } from '../../../../admin/src/utils/map-tiles';
-import { createGeocoder } from '../../utils/address-map';
+import { createGeocoder, reservedFieldNameError } from '../../utils/address-map';
 import { findFormEntitlementBlock } from '../../utils/form-entitlements';
 import { evaluateConditional, parseAddressValue } from '../../utils/validation-rules';
 import formService from '../form';
@@ -274,7 +274,7 @@ const run = async () => {
   assert.equal(stored[1].where, jsonText, 'JSON bodies are never decoded');
   await submissions.submit(
     's',
-    { where: jsonText, _addressPins: 'where' },
+    { where: jsonText, '__formflow.pins': 'where' },
     meta,
     {},
     { multipart: true }
@@ -282,7 +282,7 @@ const run = async () => {
   assert.deepEqual(
     stored[2],
     { where: { address: '1 Main St', lat: 1, lng: 2 } },
-    'multipart field marked in _addressPins is decoded; the marker is not stored'
+    'multipart field marked in __formflow.pins is decoded; the marker is not stored'
   );
   // Unmarked JSON-shaped multipart text (e.g. from a custom input, sent by SDK 1.4.0 or
   // this SDK) is read as text exactly like 1.8.0, so its dependent note is kept.
@@ -297,14 +297,88 @@ const run = async () => {
   assert.deepEqual(stored[3], { where: typed, note: 'ring twice' }, 'unmarked text is not decoded');
   await submissions.submit(
     's',
-    { where: typed, note: 'ring twice', _addressPins: ['other'] },
+    { where: typed, note: 'ring twice', '__formflow.pins': ['other'] },
     meta,
     {},
     { multipart: true }
   );
   assert.deepEqual(stored[4], { where: typed, note: 'ring twice' }, 'marker for another field');
-  await submissions.submit('s', { where: jsonText, _addressPins: 'where' }, meta);
+  await submissions.submit('s', { where: jsonText, '__formflow.pins': 'where' }, meta);
   assert.equal(stored[5].where, jsonText, 'JSON bodies are never decoded, even when marked');
+
+  // Collision-safe marker.
+  const fields = form.fields as any[];
+  const original = [...fields];
+  // (a) A map-disabled address listed in the marker is not decoded; its dependent note is kept.
+  fields[0] = { ...original[0], attributes: { map: false } };
+  await submissions.submit(
+    's',
+    { where: typed, note: 'ring twice', '__formflow.pins': 'where' },
+    meta,
+    {},
+    { multipart: true }
+  );
+  assert.deepEqual(stored[6], { where: typed, note: 'ring twice' }, 'map off: never decoded');
+  // (b) A real field named like the old marker is an ordinary answer (JSON and multipart).
+  fields.splice(0, fields.length, ...original, {
+    id: 'o',
+    type: 'text',
+    name: '_addressPins',
+    label: 'Old',
+    required: true,
+  });
+  await submissions.submit('s', { where: 'x', _addressPins: 'kept' }, meta);
+  assert.equal(stored[7]._addressPins, 'kept', 'JSON: a field named _addressPins is kept');
+  await submissions.submit(
+    's',
+    { where: 'x', _addressPins: 'kept' },
+    meta,
+    {},
+    { multipart: true }
+  );
+  assert.equal(stored[8]._addressPins, 'kept', 'multipart: a field named _addressPins is kept');
+  // (c) A form saved before the name was reserved may have a real "__formflow.pins" field:
+  //     it is an ordinary answer, never a marker, and nothing is decoded.
+  fields.splice(0, fields.length, ...original, {
+    id: 'r',
+    type: 'text',
+    name: '__formflow.pins',
+    label: 'Legacy',
+    required: true,
+  });
+  await submissions.submit(
+    's',
+    { where: jsonText, '__formflow.pins': 'where' },
+    meta,
+    {},
+    { multipart: true }
+  );
+  assert.deepEqual(
+    stored[9],
+    { where: jsonText, '__formflow.pins': 'where' },
+    'legacy real field: kept as its answer, no decoding'
+  );
+  await submissions.submit('s', { where: 'y', '__formflow.pins': 'answer' }, meta);
+  assert.equal(stored[10]['__formflow.pins'], 'answer', 'legacy real field kept in JSON too');
+  fields.splice(0, fields.length, ...original);
+
+  // Builder: new field names in the reserved namespace are rejected; retained ones keep working.
+  assert.match(
+    String(reservedFieldNameError([{ name: '__formflow.pins' }])),
+    /reserved/,
+    'reserved name rejected'
+  );
+  assert.match(String(reservedFieldNameError([{ name: '__formflowX' }])), /reserved/);
+  assert.equal(reservedFieldNameError([{ name: '_addressPins' }, { name: 'where' }]), null);
+  assert.equal(
+    reservedFieldNameError([{ name: '__formflow.pins' }], [{ name: '__formflow.pins' }]),
+    null,
+    'a name the stored form already has keeps working'
+  );
+  assert.match(
+    String(reservedFieldNameError([{ name: '__formflow.other' }], [{ name: '__formflow.pins' }])),
+    /reserved/
+  );
 
   // Admin static map: the poles are clamped instead of looping forever.
   for (const lat of [-90, 90, -89.9, 0]) {

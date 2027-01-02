@@ -244,7 +244,7 @@ export const addressLocationError = (value: Record<string, unknown>): string | n
 
 /**
  * Multipart bodies carry text only, so the SDK sends a pinned address object as
- * JSON and names the field in `_addressPins`. Turn such a string back into the
+ * JSON and names the field in `__formflow.pins`. Turn such a string back into the
  * object; anything else is returned unchanged. Call it only for marked fields.
  */
 export const parseAddressValue = (value: unknown): unknown => {

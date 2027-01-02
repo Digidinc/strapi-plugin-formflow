@@ -14,6 +14,40 @@ import type { FormFlowConfig } from '../config';
  * autocompletes).
  */
 
+/**
+ * Field names starting with this are reserved for request control keys, so
+ * they can never collide with a real field (new fields cannot use them).
+ */
+export const RESERVED_FIELD_PREFIX = '__formflow';
+
+/**
+ * Multipart control key naming the address fields the SDK sent as JSON (a map
+ * pin makes the value an object). It is a control key only when no field of
+ * the form has this exact name (possible only on forms saved before it was
+ * reserved); then it is an ordinary field.
+ */
+export const ADDRESS_PINS_FIELD = '__formflow.pins';
+
+/**
+ * Error for fields that newly use the reserved `__formflow` prefix, or null.
+ * A name the stored form already has keeps working.
+ */
+export const reservedFieldNameError = (
+  fields: Array<{ name?: unknown }>,
+  oldFields: Array<{ name?: unknown }> = []
+): string | null => {
+  const kept = new Set(oldFields.map((field) => field.name));
+  const reserved = fields.find(
+    (field) =>
+      typeof field.name === 'string' &&
+      field.name.startsWith(RESERVED_FIELD_PREFIX) &&
+      !kept.has(field.name)
+  );
+  return reserved
+    ? `Field name "${reserved.name}" is reserved: names starting with "${RESERVED_FIELD_PREFIX}" cannot be used.`
+    : null;
+};
+
 /** An address field whose builder setting "Show a map" is on. */
 export const isMapAddressField = (field: { type?: string; attributes?: unknown }): boolean =>
   field.type === 'address' && (field.attributes as { map?: unknown } | undefined)?.map === true;

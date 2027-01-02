@@ -9,6 +9,7 @@ import {
   partitionFieldsByVisibility,
 } from '../utils/validation-rules';
 import { resolveFormulas } from '../utils/formula';
+import { ADDRESS_PINS_FIELD, isMapAddressField } from '../utils/address-map';
 import type { ValidatableField, UploadedFileMeta, UploadedFilesMap } from './validation';
 
 /**
@@ -55,12 +56,7 @@ const PLUGIN_CONFIG_ID = 'plugin::formflow';
  */
 export const STEP_INDICATOR_FIELD = '_step';
 
-/**
- * Multipart control field naming the address fields the SDK sent as JSON (a
- * map pin makes the value an object). Only those are decoded; any other text
- * is read exactly as before the map existed. Stripped before validation.
- */
-export const ADDRESS_PINS_FIELD = '_addressPins';
+export { ADDRESS_PINS_FIELD };
 
 /**
  * Submission status values. `draft` marks a partial (save & resume) record that
@@ -411,10 +407,15 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // validate-only step check (see validateStep) and must never be validated
     // against form fields or persisted, even if a full submission includes it.
     delete submissionData[STEP_INDICATOR_FIELD];
+    // The pins marker is a control key unless the form has a real field of that
+    // exact name (saved before the name was reserved): then it is that field's answer.
+    const pinsIsControlKey = !(form.fields || []).some((f) => f.name === ADDRESS_PINS_FIELD);
     const pinnedAddresses = new Set(
-      [submissionData[ADDRESS_PINS_FIELD]].flat().filter((name) => typeof name === 'string')
+      pinsIsControlKey
+        ? [submissionData[ADDRESS_PINS_FIELD]].flat().filter((name) => typeof name === 'string')
+        : []
     );
-    delete submissionData[ADDRESS_PINS_FIELD];
+    if (pinsIsControlKey) delete submissionData[ADDRESS_PINS_FIELD];
 
     // Spam handling (honeypot + reCAPTCHA) lives in the spam-check middleware,
     // which runs before this controller/service. Defensively strip the honeypot
@@ -426,9 +427,10 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
     const formFields = form.fields || [];
     for (const field of formFields) {
+      // Decode only a map address field (stored schema) that the marker lists.
       if (
         options.multipart &&
-        field.type === 'address' &&
+        isMapAddressField(field) &&
         pinnedAddresses.has(field.name) &&
         field.name in submissionData
       ) {
@@ -697,7 +699,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Work on a copy with control/spam fields stripped, mirroring submit().
     const submissionData = { ...data };
     delete submissionData[STEP_INDICATOR_FIELD];
-    delete submissionData[ADDRESS_PINS_FIELD];
+    if (!(form.fields || []).some((f) => f.name === ADDRESS_PINS_FIELD)) {
+      delete submissionData[ADDRESS_PINS_FIELD];
+    }
 
     if (settings?.spam?.honeypot) {
       const honeypotFieldName = settings.spam.honeypotFieldName || '_gotcha';
@@ -1397,7 +1401,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // fields exactly as a full submit would, so neither is ever persisted.
     const draftData = { ...partialData };
     delete draftData[STEP_INDICATOR_FIELD];
-    delete draftData[ADDRESS_PINS_FIELD];
+    if (!(form.fields || []).some((f) => f.name === ADDRESS_PINS_FIELD)) {
+      delete draftData[ADDRESS_PINS_FIELD];
+    }
 
     if (form.settings?.spam?.honeypot) {
       const honeypotFieldName = form.settings.spam.honeypotFieldName || '_gotcha';
