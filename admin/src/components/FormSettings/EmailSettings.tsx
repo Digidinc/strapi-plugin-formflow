@@ -18,6 +18,7 @@ import { useIntl } from 'react-intl';
 import { v4 as uuidv4 } from 'uuid';
 
 import { getTranslation } from '../../utils/getTranslation';
+import { isValidEmailSetting } from '../../utils/email';
 import { EmailNotification } from '../../utils/api';
 import { useLicense } from '../../ee/hooks/useLicense';
 import { GatedButton } from '../../ee/components/GatedButton';
@@ -72,16 +73,6 @@ const withIds = (notifications: EmailNotification[]): NotificationWithId[] =>
  */
 const needsIds = (notifications: EmailNotification[]): boolean =>
   notifications.some((notification) => !(notification as Partial<NotificationWithId>).id);
-
-/**
- * Validate email format. Template tokens (containing `{{`) are always allowed.
- */
-const isValidEmail = (email: string): boolean => {
-  if (!email) return true;
-  if (email.includes('{{')) return true;
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email);
-};
 
 /**
  * EmailSettings component for configuring email notifications
@@ -219,7 +210,7 @@ export const EmailSettings = ({ notifications, onChange, formFields = [] }: Emai
     updateNotification(notifIndex, field, current);
 
     const errorKey = `${id}-${field}-${recipientIndex}`;
-    setError(errorKey, value && !isValidEmail(value) ? invalidEmailMessage : null);
+    setError(errorKey, value && !isValidEmailSetting(value) ? invalidEmailMessage : null);
   };
 
   const removeRecipient = (
@@ -239,7 +230,7 @@ export const EmailSettings = ({ notifications, onChange, formFields = [] }: Emai
   const handleReplyToChange = (id: string, index: number, value: string) => {
     updateNotification(index, 'replyTo', value || undefined);
     const errorKey = `${id}-replyTo`;
-    setError(errorKey, value && !isValidEmail(value) ? invalidEmailMessage : null);
+    setError(errorKey, value && !isValidEmailSetting(value) ? invalidEmailMessage : null);
   };
 
   const recipientLabels: Record<RecipientField, { id: string; defaultMessage: string }> = {

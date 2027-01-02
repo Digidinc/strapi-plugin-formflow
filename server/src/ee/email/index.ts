@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-FormFlow-EE — Commercial. See LICENSE-EE. Not covered by MIT. */
 import type { Core } from '@strapi/strapi';
 import type { EmailFormContext, EmailSubmissionContext } from '../../services/email';
+import { isValidEmail } from '../../utils/email';
 
 /**
  * EE email service — the premium custom-template renderers.
@@ -71,9 +72,6 @@ export interface AutoresponderField {
   name: string;
   type: string;
 }
-
-/** Same email shape used by the MIT email service (`isValidEmail`). */
-const isValidEmail = (email: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 /**
  * Resolve the autoresponder recipient from the submitted data.
