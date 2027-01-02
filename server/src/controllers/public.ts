@@ -1,3 +1,5 @@
+import { rm } from 'fs/promises';
+
 import type { Core } from '@strapi/strapi';
 
 import { STEP_INDICATOR_FIELD, type UploadedFilesMap } from '../services/submission';
@@ -92,9 +94,22 @@ const isResumeTokenExpiredError = (error: unknown): error is ResumeTokenExpiredE
  * Public controller for form schema and submission endpoints
  * These endpoints are exposed via content-api routes (public access)
  */
-/** The body came as multipart/form-data, so every value in it is text. */
+/** The body came as multipart/form-data, so every value in it is text (media types ignore case). */
 const isMultipart = (ctx: PublicContext): boolean =>
-  String(ctx.request.headers['content-type'] ?? '').startsWith('multipart/form-data');
+  /^\s*multipart\/form-data\s*(;|$)/i.test(String(ctx.request.headers['content-type'] ?? ''));
+
+/**
+ * Delete the parser's temp files. Step checks and drafts never keep an upload,
+ * so they must not leave one behind, whatever the outcome.
+ */
+const removeTempFiles = async (files: UploadedFilesMap | undefined): Promise<void> => {
+  const paths = Object.values(files ?? {})
+    .flat()
+    .map((file) => file as { filepath?: string; path?: string } | undefined)
+    .map((file) => file?.filepath ?? file?.path)
+    .filter((path): path is string => typeof path === 'string');
+  await Promise.all(paths.map((path) => rm(path, { force: true }).catch(() => undefined)));
+};
 
 const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
   /**
@@ -349,6 +364,8 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
 
         strapi.log.error('Error validating form step:', error);
         ctx.throw(500, 'Internal server error');
+      } finally {
+        await removeTempFiles(ctx.request.files);
       }
     }
 
@@ -501,6 +518,8 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
 
       strapi.log.error('Error saving partial submission:', error);
       ctx.throw(500, 'Internal server error');
+    } finally {
+      await removeTempFiles(ctx.request.files);
     }
   },
 

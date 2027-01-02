@@ -363,6 +363,18 @@ const applyFormulaResults = (
 };
 
 /**
+ * Names used only by file fields. A form saved before names had to be unique
+ * can give a file field the name of another field: that name keeps the other
+ * field's answer, and an upload under it is ignored.
+ */
+const fileOnlyNames = (fields: ValidatableField[]): Set<string> => {
+  const answerNames = new Set(fields.filter((f) => f.type !== 'file').map((f) => f.name));
+  return new Set(
+    fields.filter((f) => f.type === 'file' && !answerNames.has(f.name)).map((f) => f.name)
+  );
+};
+
+/**
  * Read a request body the one way submit, step validation and drafts all use,
  * so the three can never disagree for JSON or multipart. Control keys and the
  * honeypot are removed; a map address the pins marker lists is decoded on
@@ -371,14 +383,19 @@ const applyFormulaResults = (
  * come only from the uploaded files, never from body text.
  *
  * @returns `values`: the fields to keep (no file fields). `visibility`: the same
- *   plus each file field's uploads, for conditions and validation.
+ *   plus each file field's uploads, for conditions and validation. `files`: the
+ *   uploads that belong to a file field.
  */
 const readSubmittedValues = (
   form: SubmittableForm,
   body: Record<string, unknown>,
   files: UploadedFilesMap = {},
   multipart = false
-): { values: Record<string, unknown>; visibility: Record<string, unknown> } => {
+): {
+  values: Record<string, unknown>;
+  visibility: Record<string, unknown>;
+  files: UploadedFilesMap;
+} => {
   const values = { ...body };
   delete values[STEP_INDICATOR_FIELD];
   // The pins marker is a control key unless the form has a real field of that
@@ -397,10 +414,12 @@ const readSubmittedValues = (
     delete values[form.settings.spam.honeypotFieldName || '_gotcha'];
   }
 
-  const uploads: Record<string, unknown> = {};
+  const fileNames = fileOnlyNames(form.fields || []);
+  const uploads: UploadedFilesMap = {};
   for (const field of form.fields || []) {
     const value = values[field.name];
     if (field.type === 'file') {
+      if (!fileNames.has(field.name)) continue;
       uploads[field.name] = files[field.name];
       delete values[field.name];
     } else if (
@@ -415,7 +434,7 @@ const readSubmittedValues = (
       if (!Array.isArray(value)) values[field.name] = isEmptyValue(value) ? [] : [value];
     }
   }
-  return { values, visibility: { ...values, ...uploads } };
+  return { values, visibility: { ...values, ...uploads }, files: uploads };
 };
 
 const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
@@ -457,12 +476,11 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     }
 
     const formFields = form.fields || [];
-    const { values: submissionData, visibility: visibilityData } = readSubmittedValues(
-      form,
-      data,
-      files,
-      options.multipart
-    );
+    const {
+      values: submissionData,
+      visibility: visibilityData,
+      files: fileUploads,
+    } = readSubmittedValues(form, data, files, options.multipart);
     applyFormulaResults(formFields, visibilityData, submissionData);
     const { visible: visibleFields, hidden: hiddenFields } = partitionFieldsByVisibility(
       formFields,
@@ -484,7 +502,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // anything to the media library, so oversize/disallowed files never land.
     const fileValidationResult = validationService.validateFiles(
       visibleFields,
-      files,
+      fileUploads,
       visibilityData,
       formFields
     );
@@ -501,7 +519,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
     // Files passed validation: upload them to the media library and place the
     // resulting media references into the submission data under each field name.
-    await this.processFileUploads(visibleFields, files, submissionData);
+    await this.processFileUploads(visibleFields, fileUploads, submissionData);
 
     // Sanitize data before storage
     const sanitizedData = validationService.sanitize(visibleFields, submissionData);
@@ -708,18 +726,19 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         isFirstStep ? undefined : step.id
       );
 
-    // Read exactly as submit() does. A step never uploads, so a file field with
-    // no upload falls back to what the body says about it: SDK 1.5.0 sends a
-    // chosen file as `{ name, size, type }` in a JSON step check.
+    // Read exactly as submit() does. A JSON step check cannot carry a file, so
+    // there a file field falls back to what the body says about it (SDK 1.5.0
+    // sends a chosen file as `{ name, size, type }`). A multipart step check
+    // carries its files, so, like submit, it never reads body text for them.
     const { visibility: submissionData } = readSubmittedValues(
       form,
       data,
       files,
       options.multipart
     );
-    for (const field of form.fields || []) {
-      if (field.type === 'file' && submissionData[field.name] === undefined) {
-        submissionData[field.name] = data[field.name];
+    if (!options.multipart) {
+      for (const name of fileOnlyNames(form.fields || [])) {
+        if (submissionData[name] === undefined) submissionData[name] = data[name];
       }
     }
 
@@ -1576,9 +1595,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Drafts saved before files were dropped can hold a file field as `{}` (a
     // `File` sent as JSON); never hand that back as if a file were chosen.
     const data = { ...record.data };
-    for (const field of form.fields || []) {
-      if (field.type === 'file') delete data[field.name];
-    }
+    for (const name of fileOnlyNames(form.fields || [])) delete data[name];
     return { data, metadata: record.metadata };
   },
 
