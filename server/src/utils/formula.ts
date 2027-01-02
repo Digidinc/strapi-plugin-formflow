@@ -85,7 +85,8 @@ type Token =
 class FormulaSyntaxError extends Error {}
 
 const WORD = /[A-Za-z0-9_.]+/y;
-const NUMBER = /^(\d+\.?\d*|\.\d+)$/;
+// Unambiguous (no nested quantifiers over the same digits), so matching is linear.
+const NUMBER = /^(\d+(\.\d*)?|\.\d+)$/;
 const NAME = /^[A-Za-z0-9_]+$/;
 
 function tokenize(source: string): Token[] {
