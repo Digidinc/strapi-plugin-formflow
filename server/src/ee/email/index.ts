@@ -73,7 +73,6 @@ export interface AutoresponderField {
   type: string;
 }
 
-
 /**
  * Resolve the autoresponder recipient from the submitted data.
  *

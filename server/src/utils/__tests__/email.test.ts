@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 import emailService from '../../services/email';
 import validationService from '../../services/validation';
-import { EMAIL_REGEX, isValidEmail } from '../email';
+import { isValidEmailSetting } from '../../../../admin/src/utils/email';
+import { isValidEmail } from '../email';
 
 // The pattern every release up to 1.7.0 used. Kept only as the reference the
 // new check must agree with; never run it on untrusted input.
@@ -109,18 +108,39 @@ for (const [name, check] of entryPoints) {
     const started = process.hrtime.bigint();
     check(input);
     const ms = Number(process.hrtime.bigint() - started) / 1e6;
-    assert.ok(ms < 50, `${name} took ${ms.toFixed(1)} ms on a ${input.length}-char adversarial input`);
+    assert.ok(
+      ms < 50,
+      `${name} took ${ms.toFixed(1)} ms on a ${input.length}-char adversarial input`
+    );
   }
 }
 
-// The admin form settings keep their own copy of the pattern (separate bundle).
-const adminSource = readFileSync(
-  join(process.cwd(), 'admin/src/components/FormSettings/EmailSettings.tsx'),
-  'utf8',
+// The admin email settings (to, cc, bcc, reply-to) share the same check and
+// also allow blank and template values.
+assert.equal(isValidEmailSetting(''), true, 'admin allows a blank setting');
+assert.equal(isValidEmailSetting('{{field.email}}'), true, 'admin allows a template token');
+assert.equal(
+  isValidEmailSetting('{{ field.email }}'),
+  true,
+  'admin allows a spaced template token'
 );
-assert.ok(adminSource.includes(EMAIL_REGEX.source), 'admin EmailSettings uses the same email pattern');
+for (const email of VALID) {
+  assert.equal(isValidEmailSetting(email), true, `admin accepts ${JSON.stringify(email)}`);
+}
+for (const email of INVALID.filter(Boolean)) {
+  assert.equal(isValidEmailSetting(email), false, `admin rejects ${JSON.stringify(email)}`);
+}
+for (const input of ADVERSARIAL) {
+  const started = process.hrtime.bigint();
+  isValidEmailSetting(input);
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(
+    ms < 50,
+    `admin setting check took ${ms.toFixed(1)} ms on a ${input.length}-char input`
+  );
+}
 
 console.log(
   `email validation: ${VALID.length} valid, ${INVALID.length} invalid, ${checked} parity strings, ` +
-    `${ADVERSARIAL.length} adversarial inputs x ${entryPoints.length} entry points - all passed`,
+    `${ADVERSARIAL.length} adversarial inputs x ${entryPoints.length} entry points - all passed`
 );
