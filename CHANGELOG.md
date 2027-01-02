@@ -1,5 +1,24 @@
 # @formflowjs/strapi-plugin-formflow
 
+## 1.10.0
+
+### Minor Changes
+
+- 825eebf: Headings and paragraphs can now be translated and shown conditionally from the admin.
+  - **Translations tab:** a heading offers **Heading text** and a paragraph offers **Paragraph text**, per language. The placeholder and description inputs, which layout blocks never show, are gone for them. Dividers stay out because they have no text.
+  - **Public schema:** with `?locale=<code>`, a heading's translated text comes back in `label` (as before) and a paragraph's in `attributes.content`, the same slots the SDK already reads. Rendering layout blocks needs `@formflowjs/core` / `@formflowjs/react` / `@formflowjs/vue` **1.3.0 or later** (the first release that renders them); those versions show the translation with no update. The stored override is `locales.<code>.fields.<fieldId>.content`; requests without a locale, or for a language with no paragraph text, return the same response as before.
+  - **Translation limits:** saving a form now rejects translated text that is not a string or is too long, with a 400 `ValidationError` naming the value (for example `locales.fr.fields.<fieldId>.content must be at most 5000 characters.`). Limits: label 1,000 characters, placeholder 255, description, paragraph text and success message 5,000. Only new or changed values are checked, so a form saved earlier stays saveable. If stored text is invalid, the public schema serves the default text instead.
+  - **Conditional logic (Pro):** the field editor for a heading or paragraph now has the same **Conditional Logic** section as input fields. Rules set through the API already worked; this adds the UI for them. A rule that reads an address field with a map pin needs SDK **1.5.0 or later**: SDK 1.3.0 and 1.4.0 compare the whole pinned value instead of its address text, so a paragraph shown on "address contains Main" stays hidden there, while the server and SDK 1.5.0 show it.
+
+  Layout blocks still carry no value, so they never enter validation, stored submissions or exports.
+
+### Patch Changes
+
+- 193df5e: Step checks, drafts and the final submit now read a request the same way, for JSON and multipart alike.
+  - **Step checks (`_step`):** a multipart step check is read like a multipart submit (the `multipart/form-data` media type is matched in any letter case), and its temp upload files are deleted, as they are for drafts. A checkbox sent as one value is a one-item list (so `contains` means exact membership), a pinned map address listed in `__formflow.pins` is decoded, and an uploaded file counts for conditions. JSON step checks, including SDK 1.5.0's `{ name, size, type }` placeholder for a chosen file, work as before.
+  - **Drafts (save and resume):** a multipart draft stores the same values as a JSON one. Drafts never store files: a file field is dropped (the other values are kept), so the visitor chooses the file again after resuming and a required file is required again on submit. Drafts saved by an older version that hold a file field as `{}` no longer hand it back on resume.
+  - **Submit:** a file field's value only comes from an uploaded file, so a value sent for it in the body is no longer stored. On a form saved before field names had to be unique, a name shared by a file field and another field keeps the other field's answer, and an upload under that name is ignored. A checkbox sent as one empty multipart value is stored as an empty list instead of `[""]`.
+
 ## 1.9.0
 
 ### Minor Changes
