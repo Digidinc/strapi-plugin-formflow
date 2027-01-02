@@ -141,11 +141,11 @@ const PUBLIC_API_OVERRIDE = {
       },
     },
     '/formflow/forms/{slug}/geocode': {
-      get: {
+      post: {
         tags: ['FormFlow (Public)'],
         summary: 'Find an address for the map of an address field',
         description:
-          'Proxies one search to the configured Nominatim-compatible geocoder (plugin config `map.geocoder.url`). Available only when geocoding is configured and the form has an address field with the map on. Limited to one upstream request per second per server; results are cached.',
+          'Proxies one search to the configured Nominatim-compatible geocoder (plugin config `map.geocoder.url`). Available only when geocoding is configured and the form has an address field with the map on. The address is sent in the JSON body so it stays out of URLs and access logs. At most one upstream request per second per server and one per five seconds per client; results are cached.',
         operationId: 'geocodeAddress',
         parameters: [
           {
@@ -155,21 +155,28 @@ const PUBLIC_API_OVERRIDE = {
             description: 'The unique slug of the form.',
             schema: { type: 'string' },
           },
-          {
-            name: 'q',
-            in: 'query',
-            required: true,
-            description: 'The address to look up (3 to 200 characters).',
-            schema: { type: 'string' },
-          },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['query'],
+                properties: {
+                  query: { type: 'string', description: 'The address to look up (3 to 200 characters).' },
+                },
+              },
+            },
+          },
+        },
         responses: {
           '200': {
             description: 'Up to five matches: `{ data: [{ label, lat, lng }] }`.',
           },
           '400': { description: 'Missing or too long query.' },
           '404': { description: 'Geocoding is not available for this form.' },
-          '429': { description: 'The one-per-second budget is used; retry after a second.' },
+          '429': { description: 'The search budget is used; retry after `Retry-After` seconds.' },
           '502': { description: 'The geocoder failed.' },
         },
       },

@@ -154,6 +154,21 @@ export default {
           throw new Error(`[FormFlow] config "map.${key}" must be a string.`);
         }
       }
+      // The geocoder is the one trusted host the server talks to: an absolute
+      // http(s) URL without credentials, checked at startup.
+      if (geocoder?.url) {
+        let url: URL | null = null;
+        try {
+          url = new URL(geocoder.url);
+        } catch {
+          url = null;
+        }
+        if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+          throw new Error(
+            '[FormFlow] config "map.geocoder.url" must be an absolute http(s) URL without credentials.'
+          );
+        }
+      }
     }
 
     if (config.license !== undefined) {

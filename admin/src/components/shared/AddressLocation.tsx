@@ -4,49 +4,14 @@ import { styled } from 'styled-components';
 import { Box, Button, Flex, Link, Typography } from '@strapi/design-system';
 
 import { getTranslation } from '../../utils/getTranslation';
+import { MAP_VIEW, tilesAround } from '../../utils/map-tiles';
 
 export interface MapTiles {
   tileUrl: string;
   attribution: string;
 }
 
-const TILE = 256;
-const ZOOM = 16;
-const WIDTH = 512;
-const HEIGHT = 256;
-
-/** Pixel position of a point on the Web Mercator ("slippy map") grid at `zoom`. */
-export const toWorldPixel = (lat: number, lng: number, zoom: number) => {
-  const size = TILE * 2 ** zoom;
-  const rad = (lat * Math.PI) / 180;
-  return {
-    x: ((lng + 180) / 360) * size,
-    y: ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * size,
-  };
-};
-
-/** The tiles (with their offset in the viewport) that cover a WIDTH×HEIGHT view centred on the point. */
-export const tilesAround = (lat: number, lng: number, tileUrl: string) => {
-  const center = toWorldPixel(lat, lng, ZOOM);
-  const left = center.x - WIDTH / 2;
-  const top = center.y - HEIGHT / 2;
-  const count = 2 ** ZOOM;
-  const tiles: Array<{ src: string; x: number; y: number }> = [];
-  for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + HEIGHT) / TILE); ty += 1) {
-    if (ty < 0 || ty >= count) continue;
-    for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + WIDTH) / TILE); tx += 1) {
-      const wrapped = ((tx % count) + count) % count;
-      const src = tileUrl
-        .replace('{z}', String(ZOOM))
-        .replace('{x}', String(wrapped))
-        .replace('{y}', String(ty))
-        .replace('{s}', 'a')
-        .replace('{r}', '');
-      tiles.push({ src, x: tx * TILE - left, y: ty * TILE - top });
-    }
-  }
-  return tiles;
-};
+const { TILE, WIDTH, HEIGHT } = MAP_VIEW;
 
 const Viewport = styled(Box)`
   position: relative;

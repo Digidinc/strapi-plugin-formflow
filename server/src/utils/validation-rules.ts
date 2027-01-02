@@ -437,6 +437,16 @@ export const conditionalComparable = (value: unknown, sourceType?: string): stri
   return String(value ?? '');
 };
 
+/** Text of an address value for conditions: the string, or an object's `address` (else its string parts). */
+export const addressConditionText = (value: unknown): unknown => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const { address, lat: _lat, lng: _lng, ...parts } = value as Record<string, unknown>;
+  if (typeof address === 'string') return address;
+  return Object.values(parts)
+    .filter((part) => typeof part === 'string')
+    .join(', ');
+};
+
 /**
  * Evaluate a field's conditional rule against the full submission data.
  *
@@ -451,7 +461,10 @@ export const evaluateConditional = (
   data: Record<string, unknown>,
   sourceType?: string
 ): boolean => {
-  const target = data[conditional.field];
+  const raw = data[conditional.field];
+  // A map pin turns an address into { address, lat, lng }: text operators keep
+  // comparing the address text (emptiness still sees the pin as an answer).
+  const target = sourceType === 'address' ? addressConditionText(raw) : raw;
 
   switch (conditional.operator) {
     case 'equals':
@@ -479,10 +492,10 @@ export const evaluateConditional = (
     }
 
     case 'is_empty':
-      return isEmptyValue(target);
+      return isEmptyValue(raw);
 
     case 'is_not_empty':
-      return !isEmptyValue(target);
+      return !isEmptyValue(raw);
 
     default:
       // Invalid persisted/runtime configuration must not reveal a field.

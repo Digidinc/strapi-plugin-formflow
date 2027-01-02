@@ -104,14 +104,16 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @returns Form schema or 404 if not found/inactive
    */
   /**
-   * GET /forms/:slug/geocode?q= — look up an address for the map of an
-   * address field ("Find on map"). 404 unless geocoding is configured
-   * (`map.geocoder.url`) and the form has a map address field; 429 while the
-   * instance-wide 1 request/second budget is used up.
+   * POST /forms/:slug/geocode with `{ "query": "…" }` — look up an address for
+   * the map of an address field ("Find on map"). The address travels in the
+   * body, not the URL, so it stays out of access logs. 404 unless geocoding is
+   * configured (`map.geocoder.url`) and the form has a map address field; 429
+   * (with Retry-After) while the instance-wide or per-client budget is used up.
    */
   async geocode(ctx: PublicContext) {
     const { slug } = ctx.params;
-    const query = typeof ctx.query.q === 'string' ? ctx.query.q.trim() : '';
+    const body = ctx.request.body;
+    const query = typeof body?.query === 'string' ? body.query.trim() : '';
     const map = strapi.config.get('plugin::formflow.map', {}) as Partial<FormFlowConfig['map']>;
 
     const form = slug ? await strapi.plugin('formflow').service('form').findBySlug(slug) : null;
@@ -133,17 +135,19 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
     try {
       const results = await geocode(
         { url: map.geocoder.url, userAgent: map.geocoder.userAgent ?? '' },
-        query
+        query,
+        ctx.request.ip
       );
-      if (results === 'busy') {
-        ctx.set?.('Retry-After', '1');
+      if (typeof results === 'number') {
+        ctx.set?.('Retry-After', String(results));
         ctx.status = 429;
         return {
-          error: { status: 429, name: 'TooManyRequestsError', message: 'Try again in a second' },
+          error: { status: 429, name: 'TooManyRequestsError', message: 'Try again shortly' },
         };
       }
       return { data: results };
     } catch (error) {
+      // The message never contains the query (it is not in the URL we log).
       strapi.log.warn(`[FormFlow] Geocoding failed: ${(error as Error).message}`);
       ctx.status = 502;
       return { error: { status: 502, name: 'BadGatewayError', message: 'Geocoding failed' } };
@@ -353,7 +357,11 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
       const result = await strapi
         .plugin('formflow')
         .service('submission')
-        .submit(slug, submissionData, metadata, files);
+        .submit(slug, submissionData, metadata, files, {
+          multipart: String(ctx.request.headers['content-type'] ?? '').startsWith(
+            'multipart/form-data'
+          ),
+        });
 
       return {
         data: {

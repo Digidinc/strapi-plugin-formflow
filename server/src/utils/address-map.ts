@@ -41,21 +41,42 @@ export interface GeocodeResult {
 }
 
 export const GEOCODE_MIN_INTERVAL_MS = 1000;
+/** One visitor (IP) may start at most one upstream search per this many ms. */
+export const GEOCODE_CLIENT_INTERVAL_MS = 5000;
 const CACHE_LIMIT = 500;
+const CLIENT_LIMIT = 10_000;
 const TIMEOUT_MS = 10_000;
 
-/** Returns `'busy'` when a request was already made in the last second. */
+/**
+ * Returns the seconds to wait (a number) when the instance already searched in
+ * the last second, or this client in the last {@link GEOCODE_CLIENT_INTERVAL_MS}.
+ * Cache hits are free.
+ */
 export const createGeocoder = (fetchImpl: typeof fetch = fetch, now: () => number = Date.now) => {
   let lastRequestAt = -Infinity;
-  // shortcut: in-process cache and throttle, so N instances can send N req/s; use a shared store when running several.
+  // shortcut: in-process cache and throttles, so N instances can send N req/s; use a shared store when running several.
   const cache = new Map<string, GeocodeResult[]>();
+  const lastByClient = new Map<string, number>();
 
-  return async (config: GeocoderConfig, query: string): Promise<GeocodeResult[] | 'busy'> => {
+  return async (
+    config: GeocoderConfig,
+    query: string,
+    client: string
+  ): Promise<GeocodeResult[] | number> => {
     const key = `${config.url}\n${query.toLowerCase()}`;
     const cached = cache.get(key);
     if (cached) return cached;
-    if (now() - lastRequestAt < GEOCODE_MIN_INTERVAL_MS) return 'busy';
-    lastRequestAt = now();
+    const at = now();
+    const wait = Math.max(
+      lastRequestAt + GEOCODE_MIN_INTERVAL_MS - at,
+      (lastByClient.get(client) ?? -Infinity) + GEOCODE_CLIENT_INTERVAL_MS - at
+    );
+    if (wait > 0) return Math.ceil(wait / 1000);
+    lastRequestAt = at;
+    lastByClient.delete(client);
+    if (lastByClient.size >= CLIENT_LIMIT)
+      lastByClient.delete(lastByClient.keys().next().value as string);
+    lastByClient.set(client, at);
 
     const url = new URL(config.url);
     url.searchParams.set('q', query);
@@ -63,6 +84,8 @@ export const createGeocoder = (fetchImpl: typeof fetch = fetch, now: () => numbe
     url.searchParams.set('limit', '5');
     const response = await fetchImpl(url, {
       headers: { 'User-Agent': config.userAgent, Accept: 'application/json' },
+      // Only the configured host is trusted: never follow a redirect elsewhere.
+      redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!response.ok) throw new Error(`Geocoder responded with HTTP ${response.status}`);

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 
 import config from '../../config';
 import publicController from '../../controllers/public';
+import { tilesAround } from '../../../../admin/src/utils/map-tiles';
 import { createGeocoder } from '../../utils/address-map';
-import { parseAddressValue } from '../../utils/validation-rules';
+import { evaluateConditional, parseAddressValue } from '../../utils/validation-rules';
 import formService from '../form';
+import submissionService from '../submission';
 import validationService from '../validation';
 
 const validation = validationService({ strapi: {} as any });
@@ -84,11 +86,11 @@ const run = async () => {
   }).getPublicSchema('s');
   assert.ok(!('map' in plainForm.settings), 'forms without a map keep their settings shape');
 
-  // Geocoder: User-Agent, Nominatim params, 1 request/second, cache.
+  // Geocoder: User-Agent, no redirects, Nominatim params, 1 request/second, per-client limit, cache.
   let clock = 0;
-  const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+  const calls: Array<{ url: string; init: RequestInit }> = [];
   const fakeFetch = (async (url: URL, init: RequestInit) => {
-    calls.push({ url: String(url), headers: init.headers as Record<string, string> });
+    calls.push({ url: String(url), init });
     return {
       ok: true,
       json: async () => [
@@ -99,23 +101,37 @@ const run = async () => {
   }) as unknown as typeof fetch;
   const geocode = createGeocoder(fakeFetch, () => clock);
   const cfg = MAP_CONFIG.geocoder;
-  assert.deepEqual(await geocode(cfg, 'Montreal'), [{ label: 'Montreal', lat: 45.5, lng: -73.6 }]);
-  assert.equal(calls[0].headers['User-Agent'], 'test-site');
+  const montreal = [{ label: 'Montreal', lat: 45.5, lng: -73.6 }];
+  assert.deepEqual(await geocode(cfg, 'Montreal', 'ip-a'), montreal);
+  assert.equal((calls[0].init.headers as Record<string, string>)['User-Agent'], 'test-site');
+  assert.equal(calls[0].init.redirect, 'error', 'never follows a redirect off the trusted host');
   const sent = new URL(calls[0].url);
   assert.equal(sent.origin + sent.pathname, 'https://geo.example/search');
   assert.equal(sent.searchParams.get('q'), 'Montreal');
   assert.equal(sent.searchParams.get('format'), 'jsonv2');
-  assert.deepEqual(await geocode(cfg, 'montreal'), [{ label: 'Montreal', lat: 45.5, lng: -73.6 }]);
-  assert.equal(calls.length, 1, 'cached (case-insensitive)');
+  assert.deepEqual(await geocode(cfg, 'montreal', 'ip-b'), montreal);
+  assert.equal(calls.length, 1, 'cached (case-insensitive), free for any client');
   clock = 999;
-  assert.equal(await geocode(cfg, 'Paris'), 'busy');
+  assert.equal(await geocode(cfg, 'Paris', 'ip-b'), 1, 'instance-wide: wait 1 s');
   clock = 1000;
-  assert.notEqual(await geocode(cfg, 'Paris'), 'busy');
+  assert.equal(await geocode(cfg, 'Paris', 'ip-a'), 4, 'same client within 5 s: wait');
+  assert.notEqual(typeof (await geocode(cfg, 'Paris', 'ip-b')), 'number', 'another client may go');
   assert.equal(calls.length, 2);
+  clock = 5000;
+  assert.notEqual(
+    typeof (await geocode(cfg, 'Lyon', 'ip-a')),
+    'number',
+    'client free again after 5 s'
+  );
 
-  // Controller: 404 unless configured and the form has a map address field.
-  const callGeocode = async (fields: unknown[], q: string, map: unknown = MAP_CONFIG) => {
-    const ctx: any = { params: { slug: 's' }, query: { q }, status: 200 };
+  // Controller: the query comes from the POST body; 404 unless configured and the form has a map field.
+  const callGeocode = async (fields: unknown[], query: unknown, map: unknown = MAP_CONFIG) => {
+    const ctx: any = {
+      params: { slug: 's' },
+      query: {},
+      request: { body: { query }, ip: '1.2.3.4' },
+      status: 200,
+    };
     ctx.notFound = () => {
       ctx.status = 404;
     };
@@ -127,6 +143,127 @@ const run = async () => {
   assert.equal(await callGeocode(mapFields, 'Montreal', off), 404, 'geocoding off');
   assert.equal(await callGeocode([{ type: 'address', name: 'a' }], 'Montreal'), 404, 'no map');
   assert.equal(await callGeocode(mapFields, 'ab'), 400);
+  assert.equal(await callGeocode(mapFields, undefined), 400, 'no query in the body');
+
+  // Conditions on an address keep working once a pin makes the value an object.
+  const pinned = { where: { address: '1 Main St', lat: 1, lng: 2 } };
+  assert.equal(
+    evaluateConditional({ field: 'where', operator: 'contains', value: 'Main' }, pinned, 'address'),
+    true
+  );
+  assert.equal(
+    evaluateConditional(
+      { field: 'where', operator: 'equals', value: '1 Main St' },
+      pinned,
+      'address'
+    ),
+    true
+  );
+  assert.equal(
+    evaluateConditional(
+      { field: 'where', operator: 'not_equals', value: '1 Main St' },
+      pinned,
+      'address'
+    ),
+    false
+  );
+  const pinOnly = { where: { address: '', lat: 1, lng: 2 } };
+  assert.equal(
+    evaluateConditional({ field: 'where', operator: 'is_not_empty' }, pinOnly, 'address'),
+    true,
+    'a pin is an answer'
+  );
+  assert.equal(
+    evaluateConditional(
+      { field: 'where', operator: 'contains', value: 'Springfield' },
+      { where: { street: '2 Main St', city: 'Springfield' } },
+      'address'
+    ),
+    true,
+    'structured address: string parts'
+  );
+  assert.equal(
+    evaluateConditional(
+      { field: 'where', operator: 'contains', value: 'Main' },
+      { where: '1 Main St' },
+      'address'
+    ),
+    true
+  );
+
+  // Submission service: pinned address keeps its dependent field; JSON text is decoded on multipart only.
+  const stored: Array<Record<string, unknown>> = [];
+  const form = {
+    documentId: 'f',
+    slug: 's',
+    title: 'T',
+    isActive: true,
+    fields: [
+      {
+        id: 'w',
+        type: 'address',
+        name: 'where',
+        label: 'Where',
+        required: true,
+        attributes: { map: true },
+      },
+      {
+        id: 'n',
+        type: 'text',
+        name: 'note',
+        label: 'Note',
+        conditional: { field: 'where', operator: 'contains', value: 'Main' },
+      },
+    ],
+  };
+  const subStrapi: any = {
+    plugin: () => ({
+      service: (name: string) =>
+        name === 'validation'
+          ? validationService({ strapi: subStrapi })
+          : name === 'license'
+            ? { can: () => false }
+            : {
+                findBySlug: async () => form,
+                incrementSubmissionCount: async () => {},
+                recordEvent() {},
+              },
+    }),
+    documents: () => ({
+      create: async (args: any) => {
+        stored.push(args.data.data);
+        return { documentId: 'x', ...args.data };
+      },
+    }),
+    config: { get: (_k: string, d: unknown) => d ?? {} },
+    log: { error() {}, warn() {}, info() {} },
+  };
+  const submissions = submissionService({ strapi: subStrapi });
+  const meta = { ipAddress: '127.0.0.1', submittedAt: '2027-01-01T00:00:00.000Z' } as any;
+  await submissions.submit(
+    's',
+    { where: { address: '1 Main St', lat: 1, lng: 2 }, note: 'ring twice' },
+    meta
+  );
+  assert.deepEqual(stored[0], {
+    where: { address: '1 Main St', lat: 1, lng: 2 },
+    note: 'ring twice',
+  });
+  const jsonText = '{"address":"1 Main St","lat":1,"lng":2}';
+  await submissions.submit('s', { where: jsonText }, meta);
+  assert.equal(stored[1].where, jsonText, 'JSON bodies are never decoded');
+  await submissions.submit('s', { where: jsonText }, meta, {}, { multipart: true });
+  assert.deepEqual(
+    stored[2].where,
+    { address: '1 Main St', lat: 1, lng: 2 },
+    'multipart is decoded'
+  );
+
+  // Admin static map: the poles are clamped instead of looping forever.
+  for (const lat of [-90, 90, -89.9, 0]) {
+    const tiles = tilesAround(lat, 10, 'https://t/{z}/{x}/{y}.png');
+    assert.ok(tiles.length > 0 && tiles.length <= 9, `finite tiles at lat ${lat}`);
+  }
 
   // Config validator.
   assert.doesNotThrow(() => config.validator({ map: MAP_CONFIG } as any));
@@ -136,6 +273,23 @@ const run = async () => {
     /geocoder\.url/
   );
   assert.equal(config.default.map.geocoder.url, '', 'geocoding is off by default');
+
+  assert.throws(
+    () => config.validator({ map: { geocoder: { url: 'nominatim.local' } } } as any),
+    /absolute http/
+  );
+  assert.throws(
+    () => config.validator({ map: { geocoder: { url: 'ftp://g.example/search' } } } as any),
+    /absolute http/
+  );
+  assert.throws(
+    () => config.validator({ map: { geocoder: { url: 'https://u:p@g.example/search' } } } as any),
+    /without credentials/
+  );
+  assert.doesNotThrow(
+    () => config.validator({ map: { geocoder: { url: '' } } } as any),
+    'empty = off'
+  );
 
   console.log('address-map: ok');
 };

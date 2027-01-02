@@ -21,8 +21,9 @@ export default {
     },
     {
       // Address-field map search, proxied so visitors' IPs never reach the
-      // geocoder. Off unless `map.geocoder.url` is configured.
-      method: 'GET',
+      // geocoder. Off unless `map.geocoder.url` is configured. POST keeps the
+      // typed address out of the URL and so out of access logs.
+      method: 'POST',
       path: '/forms/:slug/geocode',
       handler: 'public.geocode',
       config: {

@@ -369,6 +369,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param metadata - Client metadata (IP, user agent, etc.)
    * @param files - Uploaded files keyed by field name (from multipart parser).
    *   Optional so plain JSON submissions keep working unchanged.
+   * @param options.multipart - The body was multipart, so address objects may
+   *   arrive as JSON text (JSON bodies are never decoded).
    * @returns Submission result with success message/redirect
    * @throws ValidationError if validation fails
    * @throws Error if form not found or inactive
@@ -377,7 +379,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     slug: string,
     data: Record<string, unknown>,
     metadata: SubmissionMetadata,
-    files: UploadedFilesMap = {}
+    files: UploadedFilesMap = {},
+    options: { multipart?: boolean } = {}
   ): Promise<SubmissionResult> {
     const formService = strapi.plugin('formflow').service('form');
     const validationService = strapi.plugin('formflow').service('validation');
@@ -411,7 +414,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
     const formFields = form.fields || [];
     for (const field of formFields) {
-      if (field.type === 'address' && field.name in submissionData) {
+      if (options.multipart && field.type === 'address' && field.name in submissionData) {
         submissionData[field.name] = parseAddressValue(submissionData[field.name]);
       }
     }
