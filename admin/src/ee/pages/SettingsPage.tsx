@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LicenseRef-FormFlow-EE — Commercial. See LICENSE-EE. Not covered by MIT. */
 import { Layouts, Page } from '@strapi/strapi/admin';
+import { Flex } from '@strapi/design-system';
 import { useIntl } from 'react-intl';
 
 import { getTranslation } from '../../utils/getTranslation';
+import { SupportSettings } from '../components/SupportSettings';
 import { TelegramConnectionsSettings } from '../components/TelegramConnectionsSettings';
 
 export const SettingsPage = () => {
@@ -20,7 +22,10 @@ export const SettingsPage = () => {
         })}
       />
       <Layouts.Content>
-        <TelegramConnectionsSettings />
+        <Flex direction="column" alignItems="stretch" gap={6}>
+          <TelegramConnectionsSettings />
+          <SupportSettings />
+        </Flex>
       </Layouts.Content>
     </Page.Main>
   );

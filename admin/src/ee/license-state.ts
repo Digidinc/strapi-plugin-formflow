@@ -155,3 +155,18 @@ export function refreshFailureResolution(current: LicenseResolution): LicenseRes
 export function retryDelay(attempt: number): number {
   return Math.min(250 * 2 ** Math.max(0, attempt), 1000);
 }
+
+export type SupportChannel = 'priority' | 'bestEffort';
+
+/**
+ * Support options to show for the current plan (Terms section 9). Agency maps
+ * to the `business` tier, so both get priority email. Until the plan is
+ * confirmed, show both so a paying customer never sees only the free option.
+ */
+export function supportChannels(
+  resolution: LicenseResolution,
+  tier: LicenseSnapshot['tier']
+): SupportChannel[] {
+  if (resolution !== 'resolved') return ['priority', 'bestEffort'];
+  return [tier === 'business' ? 'priority' : 'bestEffort'];
+}

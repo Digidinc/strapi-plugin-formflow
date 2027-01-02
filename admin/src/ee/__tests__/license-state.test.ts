@@ -15,6 +15,7 @@ import {
   reconcileDismissedNotice,
   resolveFeatureAccess,
   retryDelay,
+  supportChannels,
   type LicenseSnapshot,
 } from '../license-state';
 
@@ -239,5 +240,14 @@ assert.match(
   /confirmedRef\.current \? refreshFailureResolution\(current\) : ['"]unavailable['"]/,
   'a seeded mount whose own fetch fails must fall back to unavailable'
 );
+
+// Support options follow Terms section 9: Business (and Agency, which maps to
+// business) get priority email; Pro and Free get best-effort help. An
+// unconfirmed plan shows both rather than hiding a paid customer's channel.
+assert.deepEqual(supportChannels('resolved', 'business'), ['priority']);
+assert.deepEqual(supportChannels('resolved', 'pro'), ['bestEffort']);
+assert.deepEqual(supportChannels('resolved', 'free'), ['bestEffort']);
+assert.deepEqual(supportChannels('checking', 'free'), ['priority', 'bestEffort']);
+assert.deepEqual(supportChannels('unavailable', 'business'), ['priority', 'bestEffort']);
 
 console.log('All assertions passed: admin license access state and retry delays.');
