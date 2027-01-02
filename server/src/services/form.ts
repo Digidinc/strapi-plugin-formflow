@@ -208,6 +208,25 @@ export interface FormLocaleContent {
 export type FormLocales = Record<string, FormLocaleContent>;
 
 const CONTENT_TYPE_UID = 'plugin::formflow.form';
+const HEADING_LEVELS = ['h1', 'h2', 'h3', 'h4'];
+
+/**
+ * Display content of a heading/paragraph block for the public schema. Only
+ * known keys with checked types leave the server: a heading's level (one of
+ * h1-h4, default h2 like the builder) and a paragraph's plain-text content.
+ * Every other field type gets no `attributes`, keeping its shape unchanged.
+ */
+const publicLayoutAttributes = (field: FormField) => {
+  const attributes = field.attributes ?? {};
+  if (field.type === 'heading') {
+    const level = HEADING_LEVELS.includes(attributes.level as string) ? attributes.level : 'h2';
+    return { attributes: { level } };
+  }
+  if (field.type === 'paragraph' && typeof attributes.content === 'string') {
+    return { attributes: { content: attributes.content } };
+  }
+  return {};
+};
 const SUBMISSION_CONTENT_TYPE_UID = 'plugin::formflow.form-submission';
 
 const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
@@ -569,6 +588,7 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
           order: field.order,
           width: field.width,
           conditional: field.conditional,
+          ...publicLayoutAttributes(field),
           // Legacy forms may store `validation: null` or null rule entries.
           validation: validationRuleList<FormField['validation'][number]>(field.validation).map(
             (v) => ({
