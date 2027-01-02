@@ -18,6 +18,7 @@ import {
   coerceBoolean,
   stripControlChars,
 } from '../utils/sanitize';
+import { isValidEmail } from '../utils/email';
 
 /**
  * Validation result structure returned by the validate method
@@ -487,9 +488,7 @@ const validationService = ({ strapi }: { strapi: Core.Strapi }) => ({
   validateFieldType(type: string, value: unknown, rules?: unknown): string | null {
     switch (type) {
       case 'email': {
-        // RFC 5322 simplified email regex
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (typeof value === 'string' && !emailRegex.test(value)) {
+        if (typeof value === 'string' && !isValidEmail(value)) {
           return 'Invalid email address';
         }
         break;

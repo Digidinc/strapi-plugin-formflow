@@ -79,7 +79,8 @@ const needsIds = (notifications: EmailNotification[]): boolean =>
 const isValidEmail = (email: string): boolean => {
   if (!email) return true;
   if (email.includes('{{')) return true;
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  // Same linear-time pattern as server/src/utils/email.ts.
+  const emailRegex = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/;
   return emailRegex.test(email);
 };
 

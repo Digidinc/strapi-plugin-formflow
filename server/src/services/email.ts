@@ -1,4 +1,5 @@
 import type { Core } from '@strapi/strapi';
+import { isValidEmail } from '../utils/email';
 
 /**
  * Email notification configuration from form settings
@@ -716,10 +717,7 @@ const emailService = ({ strapi }: { strapi: Core.Strapi }) => ({
   /**
    * Basic email validation
    */
-  isValidEmail(email: string): boolean {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return emailRegex.test(email);
-  },
+  isValidEmail,
 });
 
 export default emailService;
