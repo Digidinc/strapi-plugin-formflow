@@ -92,6 +92,10 @@ const isResumeTokenExpiredError = (error: unknown): error is ResumeTokenExpiredE
  * Public controller for form schema and submission endpoints
  * These endpoints are exposed via content-api routes (public access)
  */
+/** The body came as multipart/form-data, so every value in it is text. */
+const isMultipart = (ctx: PublicContext): boolean =>
+  String(ctx.request.headers['content-type'] ?? '').startsWith('multipart/form-data');
+
 const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
   /**
    * Get form schema for frontend rendering
@@ -283,7 +287,9 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
         const stepResult = await strapi
           .plugin('formflow')
           .service('submission')
-          .validateStep(slug, submissionData, stepIndicator as string | number);
+          .validateStep(slug, submissionData, stepIndicator as string | number, files, {
+            multipart: isMultipart(ctx),
+          });
 
         // Mirror the full-submit contract: a step with field errors returns 400
         // with the same ValidationError/details.errors.<field> shape, so the
@@ -361,11 +367,7 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
       const result = await strapi
         .plugin('formflow')
         .service('submission')
-        .submit(slug, submissionData, metadata, files, {
-          multipart: String(ctx.request.headers['content-type'] ?? '').startsWith(
-            'multipart/form-data'
-          ),
-        });
+        .submit(slug, submissionData, metadata, files, { multipart: isMultipart(ctx) });
 
       return {
         data: {
@@ -464,7 +466,7 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
       const result = await strapi
         .plugin('formflow')
         .service('submission')
-        .savePartial(slug, partialData, metadata, resumeToken);
+        .savePartial(slug, partialData, metadata, resumeToken, { multipart: isMultipart(ctx) });
 
       return { data: result };
     } catch (error) {

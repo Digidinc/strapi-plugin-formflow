@@ -66,7 +66,7 @@ npm run develop
      }'
    ```
 
-The response includes the configured success message and optional redirect URL. Validation errors return HTTP `400` with a per-field error map. Use `multipart/form-data` when submitting file fields.
+The response includes the configured success message and optional redirect URL. Validation errors return HTTP `400` with a per-field error map. Use `multipart/form-data` when submitting file fields. The submit, step check (`_step`) and draft (`/partial`) endpoints read JSON and multipart bodies the same way: a checkbox sent as one multipart value is read as a one-item list, and a file field's value only ever comes from an uploaded file.
 
 ## Frontend SDKs
 
@@ -85,7 +85,7 @@ All public endpoints are under `/api/formflow` and are unauthenticated by defaul
 
 - `GET /api/formflow/forms/:slug` — fetch a sanitized public schema, optionally with a `locale`.
 - `POST /api/formflow/forms/:slug/submit` — submit JSON or multipart form data.
-- `POST /api/formflow/forms/:slug/partial` and `GET /api/formflow/forms/:slug/partial/:resumeToken` — save and resume a partial submission. A resume link is valid for `saveResumeExpiryDays` (default 30) from when the draft was started; saves do not extend it. Loading an expired token returns HTTP `410` with `ResumeTokenExpiredError`, and saving with one starts a new draft with a new token.
+- `POST /api/formflow/forms/:slug/partial` and `GET /api/formflow/forms/:slug/partial/:resumeToken` — save and resume a partial submission. A resume link is valid for `saveResumeExpiryDays` (default 30) from when the draft was started; saves do not extend it. Loading an expired token returns HTTP `410` with `ResumeTokenExpiredError`, and saving with one starts a new draft with a new token. Drafts never store files: a file field is dropped from the saved values (the other values are kept), so the visitor chooses the file again after resuming, and a required file field is required again on the final submit.
 - `POST /api/formflow/forms/:slug/analytics/start` — record a form-start event for the headless SDKs.
 - `POST /api/formflow/forms/:slug/geocode` with `{ "query": "…" }` — look up an address for an address field's map. Off unless `map.geocoder.url` is set (see [Address map](#address-map)).
 
