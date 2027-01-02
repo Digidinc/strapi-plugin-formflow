@@ -362,6 +362,81 @@ const applyFormulaResults = (
   }
 };
 
+/**
+ * Names used only by file fields. A form saved before names had to be unique
+ * can give a file field the name of another field: that name keeps the other
+ * field's answer, and an upload under it is ignored.
+ */
+const fileOnlyNames = (fields: ValidatableField[]): Set<string> => {
+  const answerNames = new Set(fields.filter((f) => f.type !== 'file').map((f) => f.name));
+  return new Set(
+    fields.filter((f) => f.type === 'file' && !answerNames.has(f.name)).map((f) => f.name)
+  );
+};
+
+/**
+ * Read a request body the one way submit, step validation and drafts all use,
+ * so the three can never disagree for JSON or multipart. Control keys and the
+ * honeypot are removed; a map address the pins marker lists is decoded on
+ * multipart (where it arrives as JSON text); a checkbox scalar (Formidable
+ * turns a one-value repeated key into a scalar) becomes an array; file fields
+ * come only from the uploaded files, never from body text.
+ *
+ * @returns `values`: the fields to keep (no file fields). `visibility`: the same
+ *   plus each file field's uploads, for conditions and validation. `files`: the
+ *   uploads that belong to a file field.
+ */
+const readSubmittedValues = (
+  form: SubmittableForm,
+  body: Record<string, unknown>,
+  files: UploadedFilesMap = {},
+  multipart = false
+): {
+  values: Record<string, unknown>;
+  visibility: Record<string, unknown>;
+  files: UploadedFilesMap;
+} => {
+  const values = { ...body };
+  delete values[STEP_INDICATOR_FIELD];
+  // The pins marker is a control key unless the form has a real field of that
+  // exact name, or uses it as the honeypot name (both only on forms saved before
+  // the name was reserved): then it keeps that meaning.
+  const pinsIsControlKey = pinsKeyIsControl(form);
+  const pinnedAddresses = new Set(
+    pinsIsControlKey
+      ? [values[ADDRESS_PINS_FIELD]].flat().filter((name) => typeof name === 'string')
+      : []
+  );
+  if (pinsIsControlKey) delete values[ADDRESS_PINS_FIELD];
+  // Spam handling (honeypot + captcha) runs in the spam-check middleware; the
+  // honeypot is stripped here too so it never reaches validation or storage.
+  if (form.settings?.spam?.honeypot) {
+    delete values[form.settings.spam.honeypotFieldName || '_gotcha'];
+  }
+
+  const fileNames = fileOnlyNames(form.fields || []);
+  const uploads: UploadedFilesMap = {};
+  for (const field of form.fields || []) {
+    const value = values[field.name];
+    if (field.type === 'file') {
+      if (!fileNames.has(field.name)) continue;
+      uploads[field.name] = files[field.name];
+      delete values[field.name];
+    } else if (
+      multipart &&
+      isMapAddressField(field) &&
+      pinnedAddresses.has(field.name) &&
+      field.name in values
+    ) {
+      values[field.name] = parseAddressValue(value);
+    } else if (field.type === 'checkbox' && value !== undefined && value !== null) {
+      // An empty scalar means no selection, so `is_empty` and required agree.
+      if (!Array.isArray(value)) values[field.name] = isEmptyValue(value) ? [] : [value];
+    }
+  }
+  return { values, visibility: { ...values, ...uploads }, files: uploads };
+};
+
 const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
   /**
    * Submit form data
@@ -400,63 +475,12 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       throw new Error('Form is not accepting submissions');
     }
 
-    // Create a mutable copy of submission data
-    const submissionData = { ...data };
-
-    // Strip the step-indicator control field. It is only meaningful for the
-    // validate-only step check (see validateStep) and must never be validated
-    // against form fields or persisted, even if a full submission includes it.
-    delete submissionData[STEP_INDICATOR_FIELD];
-    // The pins marker is a control key unless the form has a real field of that
-    // exact name, or uses it as the honeypot name (both only on forms saved before
-    // the name was reserved): then it keeps that meaning.
-    const pinsIsControlKey = pinsKeyIsControl(form);
-    const pinnedAddresses = new Set(
-      pinsIsControlKey
-        ? [submissionData[ADDRESS_PINS_FIELD]].flat().filter((name) => typeof name === 'string')
-        : []
-    );
-    if (pinsIsControlKey) delete submissionData[ADDRESS_PINS_FIELD];
-
-    // Spam handling (honeypot + reCAPTCHA) lives in the spam-check middleware,
-    // which runs before this controller/service. Defensively strip the honeypot
-    // field here so it never reaches validation or storage.
-    if (form.settings?.spam?.honeypot) {
-      const honeypotFieldName = form.settings.spam.honeypotFieldName || '_gotcha';
-      delete submissionData[honeypotFieldName];
-    }
-
     const formFields = form.fields || [];
-    for (const field of formFields) {
-      // Decode only a map address field (stored schema) that the marker lists.
-      if (
-        options.multipart &&
-        isMapAddressField(field) &&
-        pinnedAddresses.has(field.name) &&
-        field.name in submissionData
-      ) {
-        submissionData[field.name] = parseAddressValue(submissionData[field.name]);
-      }
-    }
-    const visibilityData = { ...submissionData };
-    for (const field of formFields) {
-      if (field.type === 'file') {
-        // Multipart files live outside the request body. Mirror their raw
-        // presence into this one-time visibility snapshot so file sources work
-        // with is_empty/is_not_empty before validation or upload. This value is
-        // never written back to submissionData, so only uploaded media refs are
-        // persisted later.
-        visibilityData[field.name] = files[field.name];
-      } else if (field.type === 'checkbox') {
-        // Formidable returns one repeated multipart field as a scalar and two or
-        // more as an array. Restore the checkbox's multi-value shape before
-        // evaluating visibility so `contains` always means exact membership.
-        const value = visibilityData[field.name];
-        if (value !== undefined && value !== null && !Array.isArray(value)) {
-          visibilityData[field.name] = isEmptyValue(value) ? [] : [value];
-        }
-      }
-    }
+    const {
+      values: submissionData,
+      visibility: visibilityData,
+      files: fileUploads,
+    } = readSubmittedValues(form, data, files, options.multipart);
     applyFormulaResults(formFields, visibilityData, submissionData);
     const { visible: visibleFields, hidden: hiddenFields } = partitionFieldsByVisibility(
       formFields,
@@ -478,7 +502,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // anything to the media library, so oversize/disallowed files never land.
     const fileValidationResult = validationService.validateFiles(
       visibleFields,
-      files,
+      fileUploads,
       visibilityData,
       formFields
     );
@@ -495,7 +519,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
     // Files passed validation: upload them to the media library and place the
     // resulting media references into the submission data under each field name.
-    await this.processFileUploads(visibleFields, files, submissionData);
+    await this.processFileUploads(visibleFields, fileUploads, submissionData);
 
     // Sanitize data before storage
     const sanitizedData = validationService.sanitize(visibleFields, submissionData);
@@ -640,15 +664,18 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    *
    * Only the non-file fields whose ids/names belong to the requested step are
    * checked, reusing the same per-field logic as a full submission (conditional
-   * visibility against the full data, required, rules, type, options). File
-   * fields are intentionally not validated here (uploads are deferred to the
-   * final submit). The returned errors use the identical
+   * visibility against the full data, required, rules, type, options). The body
+   * is read exactly as {@link submit} reads it (JSON or multipart). File fields
+   * are not validated here (uploads are deferred to the final submit), but an
+   * uploaded file, or the body's placeholder for one, counts for conditions. The returned errors use the identical
    * `{ valid, errors }` shape as full validation (errors keyed by field name),
    * with an added `step` echoing the resolved step id.
    *
    * @param slug - Form slug identifier
    * @param data - Raw submission data accumulated so far (keyed by field name)
    * @param stepIndicator - Step id or zero-based step index to validate
+   * @param files - Uploaded files keyed by field name (multipart step checks)
+   * @param options.multipart - The body was multipart (see {@link submit})
    * @returns StepValidationResult (valid flag + field errors + resolved step)
    * @throws Error if the form is not found, inactive, not multi-step, or the
    *   step indicator cannot be resolved to a defined step
@@ -656,7 +683,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
   async validateStep(
     slug: string,
     data: Record<string, unknown>,
-    stepIndicator: string | number
+    stepIndicator: string | number,
+    files: UploadedFilesMap = {},
+    options: { multipart?: boolean } = {}
   ): Promise<StepValidationResult> {
     const formService = strapi.plugin('formflow').service('form');
     const validationService = strapi.plugin('formflow').service('validation');
@@ -697,16 +726,20 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         isFirstStep ? undefined : step.id
       );
 
-    // Work on a copy with control/spam fields stripped, mirroring submit().
-    const submissionData = { ...data };
-    delete submissionData[STEP_INDICATOR_FIELD];
-    if (pinsKeyIsControl(form)) {
-      delete submissionData[ADDRESS_PINS_FIELD];
-    }
-
-    if (settings?.spam?.honeypot) {
-      const honeypotFieldName = settings.spam.honeypotFieldName || '_gotcha';
-      delete submissionData[honeypotFieldName];
+    // Read exactly as submit() does. A JSON step check cannot carry a file, so
+    // there a file field falls back to what the body says about it (SDK 1.5.0
+    // sends a chosen file as `{ name, size, type }`). A multipart step check
+    // carries its files, so, like submit, it never reads body text for them.
+    const { visibility: submissionData } = readSubmittedValues(
+      form,
+      data,
+      files,
+      options.multipart
+    );
+    if (!options.multipart) {
+      for (const name of fileOnlyNames(form.fields || [])) {
+        if (submissionData[name] === undefined) submissionData[name] = data[name];
+      }
     }
 
     applyFormulaResults(form.fields || [], submissionData);
@@ -1367,6 +1400,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param resumeToken - When provided, updates the matching live draft. An
    *   unknown or expired token (or a write that cannot happen) starts a new
    *   draft with a new token instead.
+   * @param options.multipart - The body was multipart (see {@link submit}). Either
+   *   way the same values are stored, and never a file field.
    * @returns The resume token and its fixed ISO expiry
    * @throws { status: 402 } when the license is not entitled
    * @throws Error if the form is not found or inactive
@@ -1375,7 +1410,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     slug: string,
     partialData: Record<string, unknown>,
     metadata: SubmissionMetadata,
-    resumeToken?: string
+    resumeToken?: string,
+    options: { multipart?: boolean } = {}
   ): Promise<PartialSubmissionResult> {
     if (!strapi.plugin('formflow').service('license').can('saveResume')) {
       throw {
@@ -1398,18 +1434,10 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       throw new Error('Form is not accepting submissions');
     }
 
-    // Create a mutable copy of the partial data and strip control/honeypot
-    // fields exactly as a full submit would, so neither is ever persisted.
-    const draftData = { ...partialData };
-    delete draftData[STEP_INDICATOR_FIELD];
-    if (pinsKeyIsControl(form)) {
-      delete draftData[ADDRESS_PINS_FIELD];
-    }
-
-    if (form.settings?.spam?.honeypot) {
-      const honeypotFieldName = form.settings.spam.honeypotFieldName || '_gotcha';
-      delete draftData[honeypotFieldName];
-    }
+    // Read exactly as submit() does, so no control or honeypot key is stored.
+    // Files are never kept in a draft: file fields are dropped, and the visitor
+    // picks them again after resuming.
+    const { values: draftData } = readSubmittedValues(form, partialData, {}, options.multipart);
 
     // Partial data is incomplete by definition: sanitize (strip unknown fields,
     // coerce types) but do NOT validate, upload files, or trigger hooks.
@@ -1564,7 +1592,11 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       return null;
     }
 
-    return { data: record.data, metadata: record.metadata };
+    // Drafts saved before files were dropped can hold a file field as `{}` (a
+    // `File` sent as JSON); never hand that back as if a file were chosen.
+    const data = { ...record.data };
+    for (const name of fileOnlyNames(form.fields || [])) delete data[name];
+    return { data, metadata: record.metadata };
   },
 
   /**
