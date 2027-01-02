@@ -308,6 +308,13 @@ export const FieldPreview = ({ field }: FieldPreviewProps) => {
       <Field.Root name={field.name} hint={field.description || undefined}>
         <PreviewLabel field={field} />
         <Textarea placeholder="Street, City, State, ZIP, Country" disabled readOnly />
+        {field.attributes?.map === true ? (
+          <Box marginTop={2} padding={4} background="neutral100" hasRadius textAlign="center">
+            <Typography variant="pi" textColor="neutral500">
+              Map with a draggable pin — loads when the visitor opens it
+            </Typography>
+          </Box>
+        ) : null}
         {field.description ? <Field.Hint /> : null}
       </Field.Root>
     );

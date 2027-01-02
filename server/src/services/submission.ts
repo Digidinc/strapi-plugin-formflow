@@ -3,7 +3,11 @@ import { randomBytes } from 'crypto';
 import type { Core } from '@strapi/strapi';
 
 import { MIN_SAVE_RESUME_EXPIRY_DAYS } from '../config';
-import { isEmptyValue, partitionFieldsByVisibility } from '../utils/validation-rules';
+import {
+  isEmptyValue,
+  parseAddressValue,
+  partitionFieldsByVisibility,
+} from '../utils/validation-rules';
 import { resolveFormulas } from '../utils/formula';
 import type { ValidatableField, UploadedFileMeta, UploadedFilesMap } from './validation';
 
@@ -406,6 +410,11 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     }
 
     const formFields = form.fields || [];
+    for (const field of formFields) {
+      if (field.type === 'address' && field.name in submissionData) {
+        submissionData[field.name] = parseAddressValue(submissionData[field.name]);
+      }
+    }
     const visibilityData = { ...submissionData };
     for (const field of formFields) {
       if (field.type === 'file') {

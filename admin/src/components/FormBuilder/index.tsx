@@ -74,6 +74,10 @@ const createNewField = (type: string, order: number, preset?: string): FormField
     baseField.attributes = { level: 'h2' };
   }
 
+  if (type === 'address') {
+    baseField.attributes = { map: true };
+  }
+
   return baseField;
 };
 

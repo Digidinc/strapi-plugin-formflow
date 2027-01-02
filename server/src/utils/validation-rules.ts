@@ -225,6 +225,38 @@ export const isEmptyValue = (value: unknown): boolean => {
   return false;
 };
 
+/**
+ * Error for the map pin of an address object (`lat`/`lng`), or null. Both keys
+ * absent (or null) means no pin; otherwise both must be finite numbers in range.
+ */
+export const addressLocationError = (value: Record<string, unknown>): string | null => {
+  const { lat, lng } = value;
+  if ((lat === undefined || lat === null) && (lng === undefined || lng === null)) return null;
+  const valid =
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lng) <= 180;
+  return valid ? null : 'Address location must be a valid latitude and longitude';
+};
+
+/**
+ * Multipart bodies carry text only, so the SDK sends an address object (text +
+ * map pin) as JSON. Turn such a string back into the object; anything else is
+ * returned unchanged.
+ */
+export const parseAddressValue = (value: unknown): unknown => {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : value;
+  } catch {
+    return value;
+  }
+};
+
 /** Hard bounds of any rating scale; NPS uses the full 0–10 range. */
 export const RATING_SCALE_LIMITS = { min: 0, max: 10 } as const;
 

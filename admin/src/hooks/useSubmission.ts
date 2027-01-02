@@ -1,14 +1,12 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useFetchClient } from '@strapi/strapi/admin';
-import {
-  API,
-  FormSubmissionDetail,
-  SubmissionStatus,
-  ApiResponse,
-} from '../utils/api';
+import { API, FormSubmissionDetail, SubmissionStatus, ApiResponse } from '../utils/api';
+import type { MapTiles } from '../components/shared/AddressLocation';
 
 export interface UseSubmissionReturn {
   submission: FormSubmissionDetail | null;
+  /** Tile settings for address-field maps (`meta.map`; absent on older servers). */
+  mapTiles?: MapTiles;
   isLoading: boolean;
   isUpdating: boolean;
   isDeleting: boolean;
@@ -28,6 +26,7 @@ export interface UseSubmissionReturn {
 export const useSubmission = (documentId?: string): UseSubmissionReturn => {
   const { get, put, del } = useFetchClient();
   const [submission, setSubmission] = useState<FormSubmissionDetail | null>(null);
+  const [mapTiles, setMapTiles] = useState<MapTiles>();
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -44,8 +43,11 @@ export const useSubmission = (documentId?: string): UseSubmissionReturn => {
     setError(null);
 
     try {
-      const response = await get<ApiResponse<FormSubmissionDetail>>(API.submission(documentId));
+      const response = await get<ApiResponse<FormSubmissionDetail> & { meta?: { map?: MapTiles } }>(
+        API.submission(documentId)
+      );
       setSubmission(response.data.data);
+      setMapTiles(response.data.meta?.map);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to fetch submission';
       setError(new Error(errorMessage));
@@ -96,6 +98,7 @@ export const useSubmission = (documentId?: string): UseSubmissionReturn => {
 
   return {
     submission,
+    mapTiles,
     isLoading,
     isUpdating,
     isDeleting,

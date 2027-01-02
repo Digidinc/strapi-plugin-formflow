@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { recordFormPublished } from '../utils/telemetry-record';
 import { validationRuleList } from '../utils/validation-rules';
 import { fieldFormula } from '../utils/formula';
+import { isMapAddressField, publicMapSettings } from '../utils/address-map';
 
 /**
  * Field type definition for the form builder
@@ -256,6 +257,9 @@ const publicLayoutAttributes = (field: FormField) => {
   const formula = fieldFormula(field);
   if (formula) {
     return { attributes: { formula } };
+  }
+  if (isMapAddressField(field)) {
+    return { attributes: { map: true } };
   }
   return {};
 };
@@ -657,6 +661,8 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
         // it (e.g. into a <style> tag). Omitted entirely when empty, keeping the
         // response shape unchanged for existing forms.
         ...(settings.customCss ? { customCss: settings.customCss } : {}),
+        // Only forms with a map address field get map settings.
+        ...(fields.some(isMapAddressField) ? { map: publicMapSettings(strapi) } : {}),
         spam: {
           honeypot: settings.spam?.honeypot || false,
           honeypotFieldName: settings.spam?.honeypotFieldName,
