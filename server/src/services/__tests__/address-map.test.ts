@@ -131,7 +131,10 @@ const run = async () => {
   // Config validator.
   assert.doesNotThrow(() => config.validator({ map: MAP_CONFIG } as any));
   assert.throws(() => config.validator({ map: { tileUrl: 1 } } as any), /map\.tileUrl/);
-  assert.throws(() => config.validator({ map: { geocoder: { url: true } } } as any), /geocoder\.url/);
+  assert.throws(
+    () => config.validator({ map: { geocoder: { url: true } } } as any),
+    /geocoder\.url/
+  );
   assert.equal(config.default.map.geocoder.url, '', 'geocoding is off by default');
 
   console.log('address-map: ok');
