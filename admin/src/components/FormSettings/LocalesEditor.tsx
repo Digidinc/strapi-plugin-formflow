@@ -44,12 +44,13 @@ export interface LocalesEditorProps {
 const normalizeLocaleCode = (raw: string): string => raw.trim().toLowerCase();
 
 /**
- * Fields whose UI content can be localized. Layout-only fields (heading/
- * paragraph/divider) carry no submitter-facing label/placeholder worth
- * translating, but they DO have a `label`, so we keep all fields except
- * pure dividers to stay simple and predictable.
+ * Fields whose UI content can be localized: every field except dividers, which
+ * show no text. A heading translates its text (its label) and a paragraph its
+ * text (`attributes.content`); neither shows a placeholder or description.
  */
 const isLocalizableField = (field: FormField): boolean => field.type !== 'divider';
+const isLayoutBlock = (field: FormField): boolean =>
+  field.type === 'heading' || field.type === 'paragraph';
 
 /**
  * LocalesEditor — authoring UI for a form's `locales` translation map (Business
@@ -250,56 +251,85 @@ export const LocalesEditor = ({ fields, locales, onChange }: LocalesEditorProps)
               </Typography>
 
               <Flex direction="column" gap={3} alignItems="stretch" marginTop={3}>
-                <Field.Root name={`locale-${code}-${field.id}-label`}>
-                  <Field.Label>
-                    {formatMessage({
-                      id: getTranslation('translations.field.label'),
-                      defaultMessage: 'Label',
-                    })}
-                  </Field.Label>
-                  <TextInput
-                    value={localeOverrideValue(code, field.id, 'label')}
-                    placeholder={field.label}
-                    readOnly={disabled}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                      updateFieldOverride(code, field.id, 'label', e.target.value)
-                    }
-                  />
-                </Field.Root>
+                {field.type === 'paragraph' ? (
+                  // A paragraph shows its text, not its label, placeholder or description.
+                  <Field.Root name={`locale-${code}-${field.id}-content`}>
+                    <Field.Label>
+                      {formatMessage({
+                        id: getTranslation('translations.field.content'),
+                        defaultMessage: 'Paragraph text',
+                      })}
+                    </Field.Label>
+                    <Textarea
+                      value={localeOverrideValue(code, field.id, 'content')}
+                      placeholder={(field.attributes?.content as string) || field.label}
+                      readOnly={disabled}
+                      onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
+                        updateFieldOverride(code, field.id, 'content', e.target.value)
+                      }
+                    />
+                  </Field.Root>
+                ) : (
+                  <Field.Root name={`locale-${code}-${field.id}-label`}>
+                    <Field.Label>
+                      {field.type === 'heading'
+                        ? formatMessage({
+                            id: getTranslation('translations.field.headingText'),
+                            defaultMessage: 'Heading text',
+                          })
+                        : formatMessage({
+                            id: getTranslation('translations.field.label'),
+                            defaultMessage: 'Label',
+                          })}
+                    </Field.Label>
+                    <TextInput
+                      value={localeOverrideValue(code, field.id, 'label')}
+                      placeholder={field.label}
+                      readOnly={disabled}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                        updateFieldOverride(code, field.id, 'label', e.target.value)
+                      }
+                    />
+                  </Field.Root>
+                )}
 
-                <Field.Root name={`locale-${code}-${field.id}-placeholder`}>
-                  <Field.Label>
-                    {formatMessage({
-                      id: getTranslation('translations.field.placeholder'),
-                      defaultMessage: 'Placeholder',
-                    })}
-                  </Field.Label>
-                  <TextInput
-                    value={localeOverrideValue(code, field.id, 'placeholder')}
-                    placeholder={field.placeholder ?? ''}
-                    readOnly={disabled}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                      updateFieldOverride(code, field.id, 'placeholder', e.target.value)
-                    }
-                  />
-                </Field.Root>
+                {!isLayoutBlock(field) && (
+                  <>
+                    <Field.Root name={`locale-${code}-${field.id}-placeholder`}>
+                      <Field.Label>
+                        {formatMessage({
+                          id: getTranslation('translations.field.placeholder'),
+                          defaultMessage: 'Placeholder',
+                        })}
+                      </Field.Label>
+                      <TextInput
+                        value={localeOverrideValue(code, field.id, 'placeholder')}
+                        placeholder={field.placeholder ?? ''}
+                        readOnly={disabled}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          updateFieldOverride(code, field.id, 'placeholder', e.target.value)
+                        }
+                      />
+                    </Field.Root>
 
-                <Field.Root name={`locale-${code}-${field.id}-description`}>
-                  <Field.Label>
-                    {formatMessage({
-                      id: getTranslation('translations.field.description'),
-                      defaultMessage: 'Description',
-                    })}
-                  </Field.Label>
-                  <TextInput
-                    value={localeOverrideValue(code, field.id, 'description')}
-                    placeholder={field.description ?? ''}
-                    readOnly={disabled}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                      updateFieldOverride(code, field.id, 'description', e.target.value)
-                    }
-                  />
-                </Field.Root>
+                    <Field.Root name={`locale-${code}-${field.id}-description`}>
+                      <Field.Label>
+                        {formatMessage({
+                          id: getTranslation('translations.field.description'),
+                          defaultMessage: 'Description',
+                        })}
+                      </Field.Label>
+                      <TextInput
+                        value={localeOverrideValue(code, field.id, 'description')}
+                        placeholder={field.description ?? ''}
+                        readOnly={disabled}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          updateFieldOverride(code, field.id, 'description', e.target.value)
+                        }
+                      />
+                    </Field.Root>
+                  </>
+                )}
 
                 {field.options && field.options.length > 0 && (
                   <Box>

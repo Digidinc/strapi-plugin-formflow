@@ -600,6 +600,8 @@
   "formflow.translations.add.label": "Add language",
   "formflow.translations.empty": "No translations configured",
   "formflow.translations.field.description": "Description",
+  "formflow.translations.field.content": "Paragraph text",
+  "formflow.translations.field.headingText": "Heading text",
   "formflow.translations.field.label": "Label",
   "formflow.translations.field.options": "Option labels",
   "formflow.translations.field.placeholder": "Placeholder",

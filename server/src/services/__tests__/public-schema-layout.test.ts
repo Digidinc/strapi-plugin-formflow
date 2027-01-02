@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 
 import formService from '../form';
 
-const serviceFor = (fields: unknown[]) =>
+const serviceFor = (fields: unknown[], locales: unknown = {}) =>
   formService({
     strapi: {
       plugin: () => ({ service: () => ({ recordEvent: () => undefined }) }),
       documents: () => ({
         findMany: async () => [
-          { documentId: 'd', slug: 's', title: 'T', isActive: true, settings: {}, fields },
+          { documentId: 'd', slug: 's', title: 'T', isActive: true, settings: {}, fields, locales },
         ],
       }),
     } as any,
@@ -51,6 +51,41 @@ const run = async () => {
     schema.fields.map((f: any) => f.id),
     ['h', 'p', 'e', 'h2', 'h3', 'p2', 'p3', 'd']
   );
+
+  // Translated heading text (label) and paragraph text (content) per locale.
+  const localized = [
+    { id: 'h', type: 'heading', name: 'h', label: 'About you', attributes: { level: 'h3' } },
+    { id: 'p', type: 'paragraph', name: 'p', label: 'P', attributes: { content: 'Hello' } },
+    // A paragraph with no stored content still gets its translated text.
+    { id: 'p2', type: 'paragraph', name: 'p2', label: 'P2' },
+    { id: 'e', type: 'email', name: 'email', label: 'Email' },
+  ];
+  const locales = {
+    fr: {
+      fields: {
+        h: { label: 'À propos de vous' },
+        p: { content: 'Bonjour' },
+        p2: { content: 'Texte' },
+        // content only applies to paragraphs; non-string content is ignored.
+        e: { content: 'x' },
+      },
+    },
+    de: { fields: { p: { content: { bad: true } } } },
+  };
+  const fr: any = await serviceFor(localized, locales).getPublicSchema('s', { locale: 'fr' });
+  const frById = Object.fromEntries(fr.fields.map((f: any) => [f.id, f]));
+  assert.equal(frById.h.label, 'À propos de vous');
+  assert.deepEqual(frById.h.attributes, { level: 'h3' });
+  assert.deepEqual(frById.p.attributes, { content: 'Bonjour' });
+  assert.deepEqual(frById.p2.attributes, { content: 'Texte' });
+  assert.ok(!('attributes' in frById.e));
+  assert.ok(!('content' in frById.e));
+
+  const base: any = await serviceFor(localized, locales).getPublicSchema('s');
+  assert.deepEqual(base.fields[1].attributes, { content: 'Hello' });
+  assert.ok(!('attributes' in base.fields[2]));
+  const de: any = await serviceFor(localized, locales).getPublicSchema('s', { locale: 'de' });
+  assert.deepEqual(de.fields[1].attributes, { content: 'Hello' });
 
   console.log('public-schema-layout: ok');
 };

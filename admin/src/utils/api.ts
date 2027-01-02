@@ -452,6 +452,8 @@ export interface FieldLocaleOverride {
   placeholder?: string;
   description?: string;
   options?: FieldOption[];
+  /** A paragraph's text (served as `attributes.content`). */
+  content?: string;
 }
 
 /**

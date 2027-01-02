@@ -665,8 +665,8 @@ export const FieldEditor = ({ field, allFields, isOpen, onChange, onClose }: Fie
               </Field.Root>
             )}
 
-            {/* Conditional Logic (non-layout fields only) */}
-            {!isLayoutField && (
+            {/* Conditional Logic (inputs, headings and paragraphs; a divider has no text) */}
+            {field.type !== 'divider' && (
               <>
                 <Divider />
                 <ConditionalLogicBuilder
