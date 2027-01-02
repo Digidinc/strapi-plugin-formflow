@@ -147,8 +147,12 @@ const publicController = ({ strapi }: { strapi: Core.Strapi }) => ({
       }
       return { data: results };
     } catch (error) {
-      // The message never contains the query (it is not in the URL we log).
-      strapi.log.warn(`[FormFlow] Geocoding failed: ${(error as Error).message}`);
+      // Log only the provider's HTTP status: error messages (e.g. a JSON parse
+      // error quoting the response) can echo the searched address.
+      const status = (error as { status?: unknown })?.status;
+      strapi.log.warn(
+        `[FormFlow] Geocoding failed${typeof status === 'number' ? ` (HTTP ${status})` : ''}`
+      );
       ctx.status = 502;
       return { error: { status: 502, name: 'BadGatewayError', message: 'Geocoding failed' } };
     }

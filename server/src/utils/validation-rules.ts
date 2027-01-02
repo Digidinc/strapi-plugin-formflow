@@ -437,10 +437,12 @@ export const conditionalComparable = (value: unknown, sourceType?: string): stri
   return String(value ?? '');
 };
 
-/** Text of an address value for conditions: the string, or an object's `address` (else its string parts). */
+/** Text of a pinned address for conditions: its `address` (else its string parts); anything else is unchanged. */
 export const addressConditionText = (value: unknown): unknown => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const { address, lat: _lat, lng: _lng, ...parts } = value as Record<string, unknown>;
+  const { address, lat, lng, ...parts } = value as Record<string, unknown>;
+  // Unpinned values keep the legacy comparison exactly (older SDKs rely on it).
+  if ((lat === undefined || lat === null) && (lng === undefined || lng === null)) return value;
   if (typeof address === 'string') return address;
   return Object.values(parts)
     .filter((part) => typeof part === 'string')

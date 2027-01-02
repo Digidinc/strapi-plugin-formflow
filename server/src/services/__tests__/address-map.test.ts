@@ -4,6 +4,7 @@ import config from '../../config';
 import publicController from '../../controllers/public';
 import { tilesAround } from '../../../../admin/src/utils/map-tiles';
 import { createGeocoder } from '../../utils/address-map';
+import { findFormEntitlementBlock } from '../../utils/form-entitlements';
 import { evaluateConditional, parseAddressValue } from '../../utils/validation-rules';
 import formService from '../form';
 import submissionService from '../submission';
@@ -173,14 +174,33 @@ const run = async () => {
     true,
     'a pin is an answer'
   );
+  // Unpinned structured values keep the legacy (1.8.0 / SDK 1.4.0) semantics exactly.
+  const legacy = { where: { street: '2 Main St', city: 'Springfield' } };
+  const rule = (operator: string, value?: string) =>
+    ({ field: 'where', operator, value }) as Parameters<typeof evaluateConditional>[0];
+  assert.equal(evaluateConditional(rule('contains', 'Springfield'), legacy, 'address'), false);
+  assert.equal(evaluateConditional(rule('equals', '[object Object]'), legacy, 'address'), true);
+  assert.equal(
+    evaluateConditional(rule('not_equals', '2 Main St, Springfield'), legacy, 'address'),
+    true
+  );
   assert.equal(
     evaluateConditional(
-      { field: 'where', operator: 'contains', value: 'Springfield' },
-      { where: { street: '2 Main St', city: 'Springfield' } },
+      rule('equals', '[object Object]'),
+      { where: { address: '1 Main St' } },
       'address'
     ),
     true,
-    'structured address: string parts'
+    'unpinned { address } object: legacy too'
+  );
+  assert.equal(
+    evaluateConditional(
+      rule('contains', 'Springfield'),
+      { where: { ...legacy.where, lat: 1, lng: 2 } },
+      'address'
+    ),
+    true,
+    'pinned structured value: its string parts'
   );
   assert.equal(
     evaluateConditional(
@@ -264,6 +284,82 @@ const run = async () => {
     const tiles = tilesAround(lat, 10, 'https://t/{z}/{x}/{y}.png');
     assert.ok(tiles.length > 0 && tiles.length <= 9, `finite tiles at lat ${lat}`);
   }
+
+  // A provider error must never put the searched address in the logs, only an HTTP status.
+  const warnings: string[] = [];
+  const logStrapi = (fetchImpl: typeof fetch) => {
+    (globalThis as any).fetch = fetchImpl;
+    const base = fakeStrapi(mapFields);
+    base.log = { warn: (message: string) => warnings.push(message) };
+    return base;
+  };
+  const secret = 'Evergreen Terrace 742';
+  const realFetch = globalThis.fetch;
+  for (const [i, fake] of [
+    // Body that is not JSON and quotes the query: JSON.parse's message would echo it.
+    async () => new Response(`${secret} was not found`, { status: 200 }),
+    async () => new Response(`bad gateway for ${secret}`, { status: 503 }),
+    async () => {
+      throw new TypeError(`fetch failed for ${secret}`);
+    },
+  ].entries()) {
+    const ctx: any = {
+      params: { slug: 's' },
+      query: {},
+      request: { body: { query: `${secret} ${i}` }, ip: `10.0.0.${i}` },
+      status: 200,
+      notFound() {},
+    };
+    await new Promise((r) => setTimeout(r, 1000)); // instance-wide 1 request/second
+    await publicController({ strapi: logStrapi(fake as typeof fetch) }).geocode(ctx);
+    assert.equal(ctx.status, 502);
+  }
+  (globalThis as any).fetch = realFetch;
+  assert.equal(warnings.length, 3);
+  assert.ok(
+    warnings.every((w) => !w.includes('Evergreen')),
+    `no address in logs: ${warnings}`
+  );
+  assert.equal(warnings[1], '[FormFlow] Geocoding failed (HTTP 503)');
+
+  // Save gate: turning the map on needs Pro, even on a retained address field.
+  const denyAll = () => false;
+  const addr = (map?: boolean) => ({
+    id: 'a',
+    type: 'address',
+    name: 'where',
+    ...(map === undefined ? {} : { attributes: { map } }),
+  });
+  const mapBlock = { entitled: false, feature: 'fields.address', requiredTier: 'pro' };
+  assert.deepEqual(
+    findFormEntitlementBlock({ fields: [addr()] }, { fields: [addr(true)] }, denyAll),
+    mapBlock,
+    'enabling the map on a retained field'
+  );
+  assert.deepEqual(
+    findFormEntitlementBlock({ fields: [addr(false)] }, { fields: [addr(true)] }, denyAll),
+    mapBlock
+  );
+  assert.equal(
+    findFormEntitlementBlock({ fields: [addr(true)] }, { fields: [addr(true)] }, denyAll),
+    null,
+    'keeping it on'
+  );
+  assert.equal(
+    findFormEntitlementBlock({ fields: [addr(true)] }, { fields: [addr(false)] }, denyAll),
+    null,
+    'turning it off'
+  );
+  assert.equal(findFormEntitlementBlock({ fields: [addr()] }, { fields: [addr()] }, denyAll), null);
+  assert.equal(
+    findFormEntitlementBlock(
+      { fields: [addr()] },
+      { fields: [addr(true)] },
+      (f) => f === 'fields.address'
+    ),
+    null,
+    'entitled'
+  );
 
   // Config validator.
   assert.doesNotThrow(() => config.validator({ map: MAP_CONFIG } as any));

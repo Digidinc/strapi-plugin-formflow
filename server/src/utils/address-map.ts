@@ -52,7 +52,10 @@ const TIMEOUT_MS = 10_000;
  * the last second, or this client in the last {@link GEOCODE_CLIENT_INTERVAL_MS}.
  * Cache hits are free.
  */
-export const createGeocoder = (fetchImpl: typeof fetch = fetch, now: () => number = Date.now) => {
+export const createGeocoder = (
+  fetchImpl: typeof fetch = (input, init) => fetch(input, init),
+  now: () => number = Date.now
+) => {
   let lastRequestAt = -Infinity;
   // shortcut: in-process cache and throttles, so N instances can send N req/s; use a shared store when running several.
   const cache = new Map<string, GeocodeResult[]>();
@@ -88,7 +91,9 @@ export const createGeocoder = (fetchImpl: typeof fetch = fetch, now: () => numbe
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!response.ok) throw new Error(`Geocoder responded with HTTP ${response.status}`);
+    if (!response.ok) {
+      throw Object.assign(new Error('Geocoder request failed'), { status: response.status });
+    }
     const body: unknown = await response.json();
 
     const results = (Array.isArray(body) ? body : [])
