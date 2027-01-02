@@ -158,15 +158,34 @@ export function retryDelay(attempt: number): number {
 
 export type SupportChannel = 'priority' | 'bestEffort';
 
+export interface SupportLicenseView {
+  resolution: LicenseResolution;
+  tier: LicenseSnapshot['tier'];
+  state: LicenseSnapshot['state'];
+  graceUntil: string | null;
+  isRefreshing: boolean;
+  error: Error | null;
+}
+
 /**
  * Support options to show for the current plan (Terms section 9). Agency maps
- * to the `business` tier, so both get priority email. Until the plan is
- * confirmed, show both so a paying customer never sees only the free option.
+ * to the `business` tier, so both get priority email.
+ *
+ * The plan is trusted only when it is verified: resolved, not being
+ * re-checked, and the last check did not fail. The provider keeps a resolved
+ * snapshot during a refresh and after a failed one, so `resolution` alone is
+ * not enough. Otherwise both options are shown, so a paying customer never
+ * sees only the free one and a lapsed one is not promised priority.
+ *
+ * The exception is a grace period that has not ended: the server could not
+ * reach the license API but still honours the cached plan until `graceUntil`,
+ * and premium features stay on, so support follows that same plan.
  */
-export function supportChannels(
-  resolution: LicenseResolution,
-  tier: LicenseSnapshot['tier']
-): SupportChannel[] {
-  if (resolution !== 'resolved') return ['priority', 'bestEffort'];
-  return [tier === 'business' ? 'priority' : 'bestEffort'];
+export function supportChannels(license: SupportLicenseView, now = Date.now()): SupportChannel[] {
+  const verified =
+    license.resolution === 'resolved' && !license.isRefreshing && license.error === null;
+  const graceUntil = license.graceUntil === null ? NaN : Date.parse(license.graceUntil);
+  const inGrace = license.state === 'grace' && graceUntil > now;
+  if (!verified && !inGrace) return ['priority', 'bestEffort'];
+  return [license.tier === 'business' ? 'priority' : 'bestEffort'];
 }

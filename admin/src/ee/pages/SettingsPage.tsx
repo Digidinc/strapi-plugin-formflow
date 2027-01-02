@@ -9,7 +9,10 @@ import { TelegramConnectionsSettings } from '../components/TelegramConnectionsSe
 
 export const SettingsPage = () => {
   const { formatMessage } = useIntl();
-  const title = formatMessage({ id: getTranslation('settings.global.title'), defaultMessage: 'FormFlow Settings' });
+  const title = formatMessage({
+    id: getTranslation('settings.global.title'),
+    defaultMessage: 'FormFlow Settings',
+  });
 
   return (
     <Page.Main>
