@@ -4,6 +4,7 @@ import { recordFormPublished } from '../utils/telemetry-record';
 import { validationRuleList } from '../utils/validation-rules';
 import { fieldFormula } from '../utils/formula';
 import { isMapAddressField, publicMapSettings } from '../utils/address-map';
+import { localeText } from '../utils/locale-overrides';
 
 /**
  * Field type definition for the form builder
@@ -211,14 +212,17 @@ export class TelegramFormValidationError extends Error {
 
 /**
  * Per-locale content overrides for a single field (Business multi-language).
- * Only UI content is localized — labels, placeholder, description and option
- * labels — never field types, names, validation or conditional logic.
+ * Only UI content is localized — labels, placeholder, description, option
+ * labels and a paragraph's text — never field types, names, validation or
+ * conditional logic.
  */
 export interface FieldLocaleOverride {
   label?: string;
   placeholder?: string;
   description?: string;
   options?: Array<{ label: string; value: string }>;
+  /** A paragraph's text (served as `attributes.content`). */
+  content?: string;
 }
 
 /**
@@ -243,16 +247,19 @@ const HEADING_LEVELS = ['h1', 'h2', 'h3', 'h4'];
  * server: a heading's level (one of h1-h4, default h2 like the builder), a
  * paragraph's plain-text content and a calculated field's formula (so the SDK
  * can show the value live; the server recomputes it on submit).
+ * A locale's paragraph text replaces the default one in the same slot, so
+ * every SDK version shows it; invalid stored text falls back to the default.
  * Every other field type gets no `attributes`, keeping its shape unchanged.
  */
-const publicLayoutAttributes = (field: FormField) => {
+const publicLayoutAttributes = (field: FormField, override: FieldLocaleOverride = {}) => {
   const attributes = field.attributes ?? {};
   if (field.type === 'heading') {
     const level = HEADING_LEVELS.includes(attributes.level as string) ? attributes.level : 'h2';
     return { attributes: { level } };
   }
-  if (field.type === 'paragraph' && typeof attributes.content === 'string') {
-    return { attributes: { content: attributes.content } };
+  const content = localeText('content', override.content) ?? attributes.content;
+  if (field.type === 'paragraph' && typeof content === 'string') {
+    return { attributes: { content } };
   }
   const formula = fieldFormula(field);
   if (formula) {
@@ -592,7 +599,7 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
    *
    * When `options.locale` is provided and the form has a matching entry in its
    * `locales` JSON map, the per-field content (label/placeholder/description/
-   * options) and the success message are replaced with that locale's overrides.
+   * options, paragraph text) and the success message are replaced with that locale's overrides.
    * Only the requested locale's content is applied — the raw `locales` map (which
    * holds every locale) is never exposed. Serving a configured locale is always
    * permitted; the entitlement gate lives only at form save time.
@@ -623,23 +630,26 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
       slug: form.slug,
       // Localized success message takes precedence; omitted when neither the
       // locale nor the form provides one (keeps the default response shape).
-      ...(localeContent?.successMessage ? { successMessage: localeContent.successMessage } : {}),
+      ...(localeText('successMessage', localeContent?.successMessage)
+        ? { successMessage: localeContent!.successMessage }
+        : {}),
       fields: fields.map((field) => {
         const override = fieldOverrides[field.id] ?? {};
         return {
           id: field.id,
           type: field.type,
           name: field.name,
-          label: override.label ?? field.label,
-          placeholder: override.placeholder ?? field.placeholder,
-          description: override.description ?? field.description,
+          // Invalid stored translations (not a string, over the limit) fall back.
+          label: localeText('label', override.label) ?? field.label,
+          placeholder: localeText('placeholder', override.placeholder) ?? field.placeholder,
+          description: localeText('description', override.description) ?? field.description,
           required: field.required,
           options: override.options ?? field.options,
           defaultValue: field.defaultValue,
           order: field.order,
           width: field.width,
           conditional: field.conditional,
-          ...publicLayoutAttributes(field),
+          ...publicLayoutAttributes(field, override),
           // Legacy forms may store `validation: null` or null rule entries.
           validation: validationRuleList<FormField['validation'][number]>(field.validation).map(
             (v) => ({
