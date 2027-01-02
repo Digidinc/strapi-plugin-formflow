@@ -4,6 +4,7 @@ import type { Core } from '@strapi/strapi';
 
 import { MIN_SAVE_RESUME_EXPIRY_DAYS } from '../config';
 import { isEmptyValue, partitionFieldsByVisibility } from '../utils/validation-rules';
+import { resolveFormulas } from '../utils/formula';
 import type { ValidatableField, UploadedFileMeta, UploadedFilesMap } from './validation';
 
 /**
@@ -332,6 +333,28 @@ const resumeTokenExpiredError = () => ({
  * Submission service for handling form submissions
  * Coordinates validation, sanitization, storage, and post-submission hooks
  */
+/**
+ * Overwrite every calculated value that has a formula with the server's result
+ * (the submitted value is never trusted); "no value" removes the key. Formulas
+ * read `targets[0]`, the rest receive the same results.
+ */
+const applyFormulaResults = (
+  fields: ValidatableField[],
+  ...targets: Record<string, unknown>[]
+): void => {
+  const results = resolveFormulas(
+    fields,
+    targets[0],
+    (all, values) => partitionFieldsByVisibility(all, values).visible
+  );
+  for (const [name, result] of results) {
+    for (const target of targets) {
+      if (result === null) delete target[name];
+      else target[name] = result;
+    }
+  }
+};
+
 const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
   /**
    * Submit form data
@@ -402,6 +425,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
         }
       }
     }
+    applyFormulaResults(formFields, visibilityData, submissionData);
     const { visible: visibleFields, hidden: hiddenFields } = partitionFieldsByVisibility(
       formFields,
       visibilityData
@@ -649,6 +673,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
       const honeypotFieldName = settings.spam.honeypotFieldName || '_gotcha';
       delete submissionData[honeypotFieldName];
     }
+
+    applyFormulaResults(form.fields || [], submissionData);
 
     // Validate only the fields belonging to this step. Step membership is keyed
     // by stable field id; validateSubset also matches by name defensively.
@@ -1350,6 +1376,8 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Partial data is incomplete by definition: sanitize (strip unknown fields,
     // coerce types) but do NOT validate, upload files, or trigger hooks.
     const sanitizedData = validationService.sanitize(form.fields || [], draftData);
+    // Computed on the sanitized values, i.e. on exactly what the draft stores.
+    applyFormulaResults(form.fields || [], sanitizedData);
     // Resume an existing draft when a token is replayed, otherwise create a new one.
     if (resumeToken) {
       // The token lives inside the `metadata` JSON column. Querying JSON sub-keys

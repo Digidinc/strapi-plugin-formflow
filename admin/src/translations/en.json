@@ -132,6 +132,8 @@
   "formflow.fieldEditor.label.label.heading": "Heading Text",
   "formflow.fieldEditor.label.placeholder": "Field label",
   "formflow.fieldEditor.name.hint": "Used as the key in submission data",
+  "formflow.fieldEditor.formula.label": "Formula",
+  "formflow.fieldEditor.formula.hint": "Numbers, field names, + - * / ( ), comparisons, min(), max(), round(x, digits) and if(condition, then, else). Empty inputs count as 0. Fields you can use: {fields}. Leave empty to store the value your frontend sends.",
   "formflow.fieldEditor.name.label": "Name",
   "formflow.fieldEditor.name.placeholder": "field_name",
   "formflow.fieldEditor.options.add": "Add option",

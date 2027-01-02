@@ -2,12 +2,14 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { FormField } from '../services/form';
 import { isAllowedUnentitledConditionalTransition } from './conditional-config';
+import { fieldFormula, formulaIdentity, type FormulaField } from './formula';
 
 export interface EntitlementField {
   id?: string;
   type?: string;
   name?: string;
   conditional?: unknown;
+  attributes?: Record<string, unknown> | null;
 }
 
 export interface EntitlementSettings {
@@ -358,6 +360,32 @@ export function findFormEntitlementBlock(
     const existingType = existingTypeFor(field);
     if (existingType !== field.type && !safeCan(`fields.${field.type}`)) {
       return blocked(`fields.${field.type}`);
+    }
+  }
+
+  // A formula is what makes a calculated field compute, so adding or changing
+  // one needs Pro even on a retained field (otherwise a lapsed licence could
+  // still author formulas). Renaming a field a formula reads is not a change.
+  // Evaluation at submission is not gated: existing forms keep working.
+  if (fieldsWereProvided && !safeCan('fields.calculated')) {
+    const asFormulaFields = (fields: EntitlementField[]) =>
+      fields.filter((field) => typeof field.name === 'string') as FormulaField[];
+    const oldById = new Map(
+      oldFields.flatMap((field) => (typeof field.id === 'string' ? [[field.id, field]] : []))
+    );
+    for (const field of asFormulaFields(newFields)) {
+      const formula = fieldFormula(field);
+      if (!formula) continue;
+      const old = existingTypeFor(field) === 'calculated' ? oldById.get(field.id!) : undefined;
+      const oldFormula =
+        old && typeof old.name === 'string' ? fieldFormula(old as FormulaField) : undefined;
+      if (
+        !oldFormula ||
+        formulaIdentity(oldFormula, asFormulaFields(oldFields)) !==
+          formulaIdentity(formula, asFormulaFields(newFields))
+      ) {
+        return blocked('fields.calculated');
+      }
     }
   }
 

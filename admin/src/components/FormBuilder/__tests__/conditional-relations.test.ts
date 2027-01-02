@@ -99,6 +99,22 @@ assert.deepEqual(
   'rename must leave unrelated conditions unchanged'
 );
 
+const qty = makeField({ id: 'qty-id', name: 'qty', type: 'number' });
+const totalField = makeField({
+  id: 'total-id',
+  name: 'total',
+  type: 'calculated',
+  attributes: { formula: 'qty * 2 + qty_extra', note: 'kept' },
+});
+const legacyTotal = makeField({ id: 'legacy-id', name: 'legacy', type: 'calculated' });
+const withFormula = renameFieldAndCascade([qty, totalField, legacyTotal], qty.id, 'amount');
+assert.deepEqual(
+  withFormula.find((field) => field.id === totalField.id)?.attributes,
+  { formula: 'amount * 2 + qty_extra', note: 'kept' },
+  'rename must update formula references and nothing else'
+);
+assert.equal(withFormula[2], legacyTotal, 'a calculated field without a formula is untouched');
+
 const deleted = deleteFieldAndConditions(fields, source.id);
 assert.deepEqual(
   deleted.affected.map((field) => field.id),

@@ -327,15 +327,11 @@ export const FieldPreview = ({ field }: FieldPreviewProps) => {
     return (
       <Field.Root name={field.name} hint={field.description || undefined}>
         <PreviewLabel field={field} />
-        <Box
-          padding={2}
-          paddingLeft={3}
-          paddingRight={3}
-          background="neutral100"
-          hasRadius
-        >
+        <Box padding={2} paddingLeft={3} paddingRight={3} background="neutral100" hasRadius>
           <Typography variant="pi" textColor="neutral500">
-            Calculated field — value computed on submit
+            {typeof field.attributes?.formula === 'string' && field.attributes.formula.trim()
+              ? `= ${field.attributes.formula}`
+              : 'Calculated field — value sent by your frontend'}
           </Typography>
         </Box>
         {field.description ? <Field.Hint /> : null}

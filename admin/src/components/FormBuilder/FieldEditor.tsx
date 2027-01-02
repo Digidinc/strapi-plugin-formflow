@@ -26,6 +26,7 @@ import { FieldPreview } from './FieldPreview';
 import { ConditionalLogicBuilder } from '../../ee/components/FormBuilder/ConditionalLogicBuilder';
 import { useLicense } from '../../ee/hooks/useLicense';
 import type { FormField, FieldOption } from '../../utils/api';
+import { FORMULA_SOURCE_TYPES, formulaIssues } from '../../../../server/src/utils/formula';
 
 export interface FieldEditorProps {
   field: FormField | null;
@@ -103,6 +104,24 @@ export const FieldEditor = ({ field, allFields, isOpen, onChange, onClose }: Fie
     () => allFields.filter((f) => f.id !== field?.id && !LAYOUT_FIELD_TYPES.includes(f.type)),
     [allFields, field]
   );
+
+  // Formula of a calculated field: the fields it may read and its first problem
+  // (checked against the live field list, exactly as the server does on save).
+  const formulaSources = useMemo(
+    () =>
+      allFields
+        // A digits-only name reads as a number in a formula, so it is not offered.
+        .filter(
+          (f) => f.id !== field?.id && FORMULA_SOURCE_TYPES.includes(f.type) && /\D/.test(f.name)
+        )
+        .map((f) => f.name),
+    [allFields, field]
+  );
+  const formulaError = useMemo(() => {
+    if (field?.type !== 'calculated') return undefined;
+    const fields = allFields.map((f) => (f.id === field.id ? field : f));
+    return formulaIssues(fields).find((issue) => issue.fieldId === field.id)?.message;
+  }, [allFields, field]);
 
   // Handle label change with auto-name generation.
   // Keep regenerating the name from the label as long as the name is still
@@ -442,6 +461,41 @@ export const FieldEditor = ({ field, allFields, isOpen, onChange, onClose }: Fie
                         defaultMessage: 'Default Value',
                       })}
                     />
+                  </Field.Root>
+                )}
+
+                {field.type === 'calculated' && (
+                  <Field.Root
+                    name="formula"
+                    error={formulaError}
+                    hint={formatMessage(
+                      {
+                        id: getTranslation('fieldEditor.formula.hint'),
+                        defaultMessage:
+                          'Numbers, field names, + - * / ( ), comparisons, min(), max(), round(x, digits) and if(condition, then, else). Empty inputs count as 0. Fields you can use: {fields}. Leave empty to store the value your frontend sends.',
+                      },
+                      { fields: formulaSources.join(', ') || '—' }
+                    )}
+                  >
+                    <Field.Label>
+                      {formatMessage({
+                        id: getTranslation('fieldEditor.formula.label'),
+                        defaultMessage: 'Formula',
+                      })}
+                    </Field.Label>
+                    <Textarea
+                      value={
+                        typeof field.attributes?.formula === 'string'
+                          ? field.attributes.formula
+                          : ''
+                      }
+                      onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
+                        onChange({ attributes: { ...field.attributes, formula: e.target.value } })
+                      }
+                      placeholder="quantity * unit_price"
+                    />
+                    <Field.Error />
+                    <Field.Hint />
                   </Field.Root>
                 )}
 

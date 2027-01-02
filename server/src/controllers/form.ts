@@ -16,6 +16,7 @@ import {
 } from '../utils/form-entitlements';
 import { recordGateHit } from '../utils/telemetry-record';
 import { ratingEmptyScaleError, ratingScaleConfigError } from '../utils/validation-rules';
+import { formulaConfigError } from '../utils/formula';
 
 export type { NewFormData, OldForm };
 
@@ -300,6 +301,10 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
     if (ratingError) {
       return formPayloadValidationResponse(ctx, ratingError);
     }
+    const formulaError = hasFields(data) ? formulaConfigError(data.fields) : null;
+    if (formulaError) {
+      return formPayloadValidationResponse(ctx, formulaError);
+    }
 
     const newData = data as NewFormData;
     const conditionalIssues = hasFields(data)
@@ -328,7 +333,14 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
     } catch (error) {
       if (error instanceof TelegramFormValidationError) {
         ctx.status = error.validation.status;
-        return { error: { status: error.validation.status, name: error.validation.status === 402 ? 'PaymentRequired' : 'ValidationError', message: error.validation.message, details: error.validation.details ?? {} } };
+        return {
+          error: {
+            status: error.validation.status,
+            name: error.validation.status === 402 ? 'PaymentRequired' : 'ValidationError',
+            message: error.validation.message,
+            details: error.validation.details ?? {},
+          },
+        };
       }
       strapi.log.error('Error creating form:', error);
       ctx.throw(500, error);
@@ -379,6 +391,10 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
       if (ratingError) {
         return formPayloadValidationResponse(ctx, ratingError);
       }
+      const formulaError = hasFields(data) ? formulaConfigError(data.fields) : null;
+      if (formulaError) {
+        return formPayloadValidationResponse(ctx, formulaError);
+      }
 
       const newData = data as NewFormData;
       const conditionalIssues = hasFields(data)
@@ -408,7 +424,14 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
     } catch (error) {
       if (error instanceof TelegramFormValidationError) {
         ctx.status = error.validation.status;
-        return { error: { status: error.validation.status, name: error.validation.status === 402 ? 'PaymentRequired' : 'ValidationError', message: error.validation.message, details: error.validation.details ?? {} } };
+        return {
+          error: {
+            status: error.validation.status,
+            name: error.validation.status === 402 ? 'PaymentRequired' : 'ValidationError',
+            message: error.validation.message,
+            details: error.validation.details ?? {},
+          },
+        };
       }
       strapi.log.error(`Error updating form ${id}:`, error);
       ctx.throw(500, error);

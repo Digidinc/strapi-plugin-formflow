@@ -1,4 +1,5 @@
 import type { FormField } from '../../utils/api';
+import { renameFormulaReference } from '../../../../server/src/utils/formula';
 
 export function conditionalDependents(fields: FormField[], sourceName: string): FormField[] {
   return fields.filter((field) => field.conditional?.field === sourceName);
@@ -12,7 +13,16 @@ export function renameFieldAndCascade(
   const source = fields.find((field) => field.id === fieldId);
   if (!source) return [...fields];
 
-  return fields.map((field) => {
+  return fields.map((original) => {
+    const formula = original.type === 'calculated' ? original.attributes?.formula : undefined;
+    const renamedFormula =
+      typeof formula === 'string'
+        ? renameFormulaReference(formula, source.name, nextName)
+        : formula;
+    const field: FormField =
+      renamedFormula === formula
+        ? original
+        : { ...original, attributes: { ...original.attributes, formula: renamedFormula } };
     const isSource = field.id === fieldId;
     const isDependent = field.conditional?.field === source.name;
     if (!isSource && !isDependent) return field;
