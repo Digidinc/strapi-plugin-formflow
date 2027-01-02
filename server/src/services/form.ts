@@ -4,6 +4,7 @@ import { recordFormPublished } from '../utils/telemetry-record';
 import { validationRuleList } from '../utils/validation-rules';
 import { fieldFormula } from '../utils/formula';
 import { isMapAddressField, publicMapSettings } from '../utils/address-map';
+import { localeText } from '../utils/locale-overrides';
 
 /**
  * Field type definition for the form builder
@@ -247,7 +248,7 @@ const HEADING_LEVELS = ['h1', 'h2', 'h3', 'h4'];
  * paragraph's plain-text content and a calculated field's formula (so the SDK
  * can show the value live; the server recomputes it on submit).
  * A locale's paragraph text replaces the default one in the same slot, so
- * every SDK version shows it.
+ * every SDK version shows it; invalid stored text falls back to the default.
  * Every other field type gets no `attributes`, keeping its shape unchanged.
  */
 const publicLayoutAttributes = (field: FormField, override: FieldLocaleOverride = {}) => {
@@ -256,7 +257,7 @@ const publicLayoutAttributes = (field: FormField, override: FieldLocaleOverride 
     const level = HEADING_LEVELS.includes(attributes.level as string) ? attributes.level : 'h2';
     return { attributes: { level } };
   }
-  const content = typeof override.content === 'string' ? override.content : attributes.content;
+  const content = localeText('content', override.content) ?? attributes.content;
   if (field.type === 'paragraph' && typeof content === 'string') {
     return { attributes: { content } };
   }
@@ -629,16 +630,19 @@ const formService = ({ strapi }: { strapi: Core.Strapi }) => ({
       slug: form.slug,
       // Localized success message takes precedence; omitted when neither the
       // locale nor the form provides one (keeps the default response shape).
-      ...(localeContent?.successMessage ? { successMessage: localeContent.successMessage } : {}),
+      ...(localeText('successMessage', localeContent?.successMessage)
+        ? { successMessage: localeContent!.successMessage }
+        : {}),
       fields: fields.map((field) => {
         const override = fieldOverrides[field.id] ?? {};
         return {
           id: field.id,
           type: field.type,
           name: field.name,
-          label: override.label ?? field.label,
-          placeholder: override.placeholder ?? field.placeholder,
-          description: override.description ?? field.description,
+          // Invalid stored translations (not a string, over the limit) fall back.
+          label: localeText('label', override.label) ?? field.label,
+          placeholder: localeText('placeholder', override.placeholder) ?? field.placeholder,
+          description: localeText('description', override.description) ?? field.description,
           required: field.required,
           options: override.options ?? field.options,
           defaultValue: field.defaultValue,

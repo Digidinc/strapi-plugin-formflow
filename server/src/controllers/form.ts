@@ -18,6 +18,7 @@ import { recordGateHit } from '../utils/telemetry-record';
 import { ratingEmptyScaleError, ratingScaleConfigError } from '../utils/validation-rules';
 import { formulaConfigError } from '../utils/formula';
 import { reservedFieldNameError, reservedHoneypotNameError } from '../utils/address-map';
+import { localeOverridesError } from '../utils/locale-overrides';
 
 export type { NewFormData, OldForm };
 
@@ -316,6 +317,10 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
     if (reservedHoneypotError) {
       return formPayloadValidationResponse(ctx, reservedHoneypotError);
     }
+    const localeError = localeOverridesError(data.locales);
+    if (localeError) {
+      return formPayloadValidationResponse(ctx, localeError);
+    }
 
     const newData = data as NewFormData;
     const conditionalIssues = hasFields(data)
@@ -418,6 +423,11 @@ const formController = ({ strapi }: { strapi: Core.Strapi }) => ({
       );
       if (reservedHoneypotError) {
         return formPayloadValidationResponse(ctx, reservedHoneypotError);
+      }
+      // Only new or changed translations are checked, like the rules above.
+      const localeError = localeOverridesError(data.locales, oldForm.locales);
+      if (localeError) {
+        return formPayloadValidationResponse(ctx, localeError);
       }
 
       const newData = data as NewFormData;
