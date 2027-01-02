@@ -1,5 +1,23 @@
 # @formflowjs/strapi-plugin-formflow
 
+## 1.8.0
+
+### Minor Changes
+
+- 79098da: FormFlow Settings now has a Help and support section that lists the support options from section 9 of the Terms, each labelled with who it is for:
+  - **Priority email support: Business and Agency plans.** Email info@digid.ca, with a target of a first reply within 2 business days of receiving the message. Business days are Monday to Friday, 9 a.m. to 5 p.m. Eastern Time (Toronto), excluding Ontario public holidays, and a message received after 5 p.m. or on a weekend or holiday counts as received on the next business day. This is a first-reply target, not a guarantee of resolution.
+  - **Community help: all plans.** Best-effort help through GitHub issues, plus email for licensing, billing and account questions.
+
+  Both options are always shown. Once the license check has settled, a "Your plan" line names your current plan. The section also links to the GitHub issues page, the documentation and the support terms. It uses the license state the admin already loads; it makes no extra requests and sends no tracking.
+
+- 6d65571: Calculated fields now have real formulas. Before, a calculated field had no formula and the server stored whatever value the client sent, although the builder said "value computed on submit".
+  - **Builder:** a calculated field has a **Formula** input, for example `qty * price` or `if(total > 100, round(total * 0.9, 2), total)`. It supports numbers, field names, `+ - * /`, parentheses, comparisons (`== != < <= > >=`), `min()`, `max()`, `round(x, digits)` and `if(condition, then, else)`. A formula can read number, rating, select, radio, hidden and other calculated fields. The editor shows problems as you type, and saving is refused (HTTP 400) for a syntax error, an unknown or non-numeric field, a field whose name reads as a number (such as `2027`), a formula that uses its own field, or a cycle through formulas and conditional rules (for example a total that reads a fee which is shown only when the total is 0). Renaming a field updates the formulas that use it; only field references are rewritten, never number literals, and a new name that reads as a number is not written into formulas (the formula then reports the old name as an unknown field).
+  - **Submissions:** the server computes the value on submit, on step validation and for save-and-resume drafts (from the sanitized values the draft stores), and stores its own result; the client value is ignored. Fields are resolved once, in dependency order over formulas and conditional rules, so a formula always sees the final value and visibility of what it reads. Empty inputs and fields hidden by their conditional rule count as 0, and a hidden calculated field stores no value. Fields caught in a conditional loop saved by an older version are hidden and formulas downstream of them still compute; a formula caught in a loop, and anything that reads it, has no value. A non-numeric input, a division by zero, or a number too large to store stores no value (and fails the required check if the field is required). Results are rounded to 15 significant digits so `0.1 + 0.2` is `0.3`.
+  - **Safety:** formulas are parsed and evaluated by a small built-in evaluator, never `eval` or `new Function`, with a 1000-character and 32-level nesting limit.
+  - **Public schema:** a calculated field with a formula carries `attributes.formula`, so `@formflowjs/core`, `@formflowjs/react` and `@formflowjs/vue` 1.4.0 and later show the result live. Older SDKs ignore it; the server still computes the stored value. One exception: a conditional rule that reads a calculated field needs SDK 1.4.0 or later (or your own client logic) to show the right fields, because older SDKs do not compute the value the rule reads. The server always decides visibility from its own computed values.
+
+  Existing calculated fields are unchanged: without a formula, the submitted value is stored as before. Calculated fields stay a Pro field type, gated as before. Adding or changing a formula also needs Pro, including on a calculated field the form already has (renaming a field a formula reads is not a change). Evaluation on submit is not gated, so existing forms keep working if a licence lapses.
+
 ## 1.7.1
 
 ### Patch Changes
