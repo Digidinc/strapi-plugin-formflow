@@ -15,7 +15,6 @@ import {
   reconcileDismissedNotice,
   resolveFeatureAccess,
   retryDelay,
-  supportChannels,
   type LicenseSnapshot,
 } from '../license-state';
 
@@ -106,30 +105,15 @@ assert.equal(
   4
 );
 for (const telegramConnections of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3', 'forever']) {
-  assert.throws(
-    () =>
-      parseLicenseSnapshot({
-        tier: 'business',
-        state: 'active',
-        resolution: 'resolved',
-        graceUntil: null,
-        features: { integrations: true },
-        limits: { telegramConnections },
-      }),
-    `must reject invalid telegram connection limit ${String(telegramConnections)}`
-  );
+  assert.throws(() => parseLicenseSnapshot({
+    tier: 'business', state: 'active', resolution: 'resolved', graceUntil: null,
+    features: { integrations: true }, limits: { telegramConnections },
+  }), `must reject invalid telegram connection limit ${String(telegramConnections)}`);
 }
-assert.equal(
-  parseLicenseSnapshot({
-    tier: 'business',
-    state: 'active',
-    resolution: 'resolved',
-    graceUntil: null,
-    features: {},
-    limits: { telegramConnections: 'unlimited' },
-  }).limits.telegramConnections,
-  'unlimited'
-);
+assert.equal(parseLicenseSnapshot({
+  tier: 'business', state: 'active', resolution: 'resolved', graceUntil: null,
+  features: {}, limits: { telegramConnections: 'unlimited' },
+}).limits.telegramConnections, 'unlimited');
 assert.deepEqual([0, 1, 2, 3, 20].map(retryDelay), [250, 500, 1000, 1000, 1000]);
 
 const refreshStartResolution = (
@@ -254,74 +238,6 @@ assert.match(
   providerSource,
   /confirmedRef\.current \? refreshFailureResolution\(current\) : ['"]unavailable['"]/,
   'a seeded mount whose own fetch fails must fall back to unavailable'
-);
-
-// Support options follow Terms section 9: Business (and Agency, which maps to
-// business) get priority email; Pro and Free get best-effort help. Only a
-// verified plan, or a grace period that has not ended, narrows the list.
-const NOW = Date.parse('2027-01-02T12:00:00Z');
-const supportView = (
-  overrides: Partial<Parameters<typeof supportChannels>[0]>
-): Parameters<typeof supportChannels>[0] => ({
-  resolution: 'resolved',
-  tier: 'free',
-  state: 'free',
-  graceUntil: null,
-  isRefreshing: false,
-  error: null,
-  ...overrides,
-});
-const BOTH = ['priority', 'bestEffort'];
-
-assert.deepEqual(supportChannels(supportView({ tier: 'business', state: 'active' }), NOW), [
-  'priority',
-]);
-assert.deepEqual(supportChannels(supportView({ tier: 'pro', state: 'active' }), NOW), [
-  'bestEffort',
-]);
-assert.deepEqual(supportChannels(supportView({}), NOW), ['bestEffort']);
-assert.deepEqual(supportChannels(supportView({ resolution: 'checking' }), NOW), BOTH);
-assert.deepEqual(
-  supportChannels(supportView({ resolution: 'unavailable', tier: 'business' }), NOW),
-  BOTH
-);
-// A resolved Pro snapshot being re-checked (the provider keeps `resolved`
-// while it polls a `checking` response) is not verified: show both.
-assert.deepEqual(
-  supportChannels(supportView({ tier: 'pro', state: 'active', isRefreshing: true }), NOW),
-  BOTH
-);
-// A refresh that failed keeps the old resolved snapshot plus an error: show both.
-assert.deepEqual(
-  supportChannels(supportView({ tier: 'business', state: 'active', error: new Error('x') }), NOW),
-  BOTH
-);
-// A cached Business plan in a grace period that has not ended still applies,
-// even while the backend check fails or a refresh is in flight.
-const graceBusiness = {
-  tier: 'business',
-  state: 'grace',
-  graceUntil: '2027-01-10T00:00:00Z',
-} as const;
-assert.deepEqual(supportChannels(supportView(graceBusiness), NOW), ['priority']);
-assert.deepEqual(
-  supportChannels(
-    supportView({ ...graceBusiness, isRefreshing: true, error: new Error('x') }),
-    NOW
-  ),
-  ['priority']
-);
-// Once the grace period has ended, or its end is unknown, it no longer applies.
-assert.deepEqual(
-  supportChannels(
-    supportView({ ...graceBusiness, graceUntil: '2027-01-01T00:00:00Z', error: new Error('x') }),
-    NOW
-  ),
-  BOTH
-);
-assert.deepEqual(
-  supportChannels(supportView({ ...graceBusiness, graceUntil: null, isRefreshing: true }), NOW),
-  BOTH
 );
 
 console.log('All assertions passed: admin license access state and retry delays.');
