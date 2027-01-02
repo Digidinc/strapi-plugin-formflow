@@ -56,6 +56,13 @@ const PLUGIN_CONFIG_ID = 'plugin::formflow';
 export const STEP_INDICATOR_FIELD = '_step';
 
 /**
+ * Multipart control field naming the address fields the SDK sent as JSON (a
+ * map pin makes the value an object). Only those are decoded; any other text
+ * is read exactly as before the map existed. Stripped before validation.
+ */
+export const ADDRESS_PINS_FIELD = '_addressPins';
+
+/**
  * Submission status values. `draft` marks a partial (save & resume) record that
  * has not yet been submitted in full; it is never surfaced in the admin inbox.
  */
@@ -369,8 +376,9 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
    * @param metadata - Client metadata (IP, user agent, etc.)
    * @param files - Uploaded files keyed by field name (from multipart parser).
    *   Optional so plain JSON submissions keep working unchanged.
-   * @param options.multipart - The body was multipart, so address objects may
-   *   arrive as JSON text (JSON bodies are never decoded).
+   * @param options.multipart - The body was multipart, so the address fields
+   *   named in {@link ADDRESS_PINS_FIELD} arrive as JSON text (nothing else, and
+   *   nothing in JSON bodies, is decoded).
    * @returns Submission result with success message/redirect
    * @throws ValidationError if validation fails
    * @throws Error if form not found or inactive
@@ -403,6 +411,10 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // validate-only step check (see validateStep) and must never be validated
     // against form fields or persisted, even if a full submission includes it.
     delete submissionData[STEP_INDICATOR_FIELD];
+    const pinnedAddresses = new Set(
+      [submissionData[ADDRESS_PINS_FIELD]].flat().filter((name) => typeof name === 'string')
+    );
+    delete submissionData[ADDRESS_PINS_FIELD];
 
     // Spam handling (honeypot + reCAPTCHA) lives in the spam-check middleware,
     // which runs before this controller/service. Defensively strip the honeypot
@@ -414,7 +426,12 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
 
     const formFields = form.fields || [];
     for (const field of formFields) {
-      if (options.multipart && field.type === 'address' && field.name in submissionData) {
+      if (
+        options.multipart &&
+        field.type === 'address' &&
+        pinnedAddresses.has(field.name) &&
+        field.name in submissionData
+      ) {
         submissionData[field.name] = parseAddressValue(submissionData[field.name]);
       }
     }
@@ -680,6 +697,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // Work on a copy with control/spam fields stripped, mirroring submit().
     const submissionData = { ...data };
     delete submissionData[STEP_INDICATOR_FIELD];
+    delete submissionData[ADDRESS_PINS_FIELD];
 
     if (settings?.spam?.honeypot) {
       const honeypotFieldName = settings.spam.honeypotFieldName || '_gotcha';
@@ -1379,6 +1397,7 @@ const submissionService = ({ strapi }: { strapi: Core.Strapi }) => ({
     // fields exactly as a full submit would, so neither is ever persisted.
     const draftData = { ...partialData };
     delete draftData[STEP_INDICATOR_FIELD];
+    delete draftData[ADDRESS_PINS_FIELD];
 
     if (form.settings?.spam?.honeypot) {
       const honeypotFieldName = form.settings.spam.honeypotFieldName || '_gotcha';

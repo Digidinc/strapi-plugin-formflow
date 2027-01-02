@@ -243,9 +243,9 @@ export const addressLocationError = (value: Record<string, unknown>): string | n
 };
 
 /**
- * Multipart bodies carry text only, so the SDK sends an address object (text +
- * map pin) as JSON. Turn such a string back into the object; anything else is
- * returned unchanged.
+ * Multipart bodies carry text only, so the SDK sends a pinned address object as
+ * JSON and names the field in `_addressPins`. Turn such a string back into the
+ * object; anything else is returned unchanged. Call it only for marked fields.
  */
 export const parseAddressValue = (value: unknown): unknown => {
   if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;

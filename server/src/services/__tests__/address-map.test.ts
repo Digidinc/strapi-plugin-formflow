@@ -272,12 +272,39 @@ const run = async () => {
   const jsonText = '{"address":"1 Main St","lat":1,"lng":2}';
   await submissions.submit('s', { where: jsonText }, meta);
   assert.equal(stored[1].where, jsonText, 'JSON bodies are never decoded');
-  await submissions.submit('s', { where: jsonText }, meta, {}, { multipart: true });
-  assert.deepEqual(
-    stored[2].where,
-    { address: '1 Main St', lat: 1, lng: 2 },
-    'multipart is decoded'
+  await submissions.submit(
+    's',
+    { where: jsonText, _addressPins: 'where' },
+    meta,
+    {},
+    { multipart: true }
   );
+  assert.deepEqual(
+    stored[2],
+    { where: { address: '1 Main St', lat: 1, lng: 2 } },
+    'multipart field marked in _addressPins is decoded; the marker is not stored'
+  );
+  // Unmarked JSON-shaped multipart text (e.g. from a custom input, sent by SDK 1.4.0 or
+  // this SDK) is read as text exactly like 1.8.0, so its dependent note is kept.
+  const typed = '{"street":"1 Main St"}';
+  await submissions.submit(
+    's',
+    { where: typed, note: 'ring twice' },
+    meta,
+    {},
+    { multipart: true }
+  );
+  assert.deepEqual(stored[3], { where: typed, note: 'ring twice' }, 'unmarked text is not decoded');
+  await submissions.submit(
+    's',
+    { where: typed, note: 'ring twice', _addressPins: ['other'] },
+    meta,
+    {},
+    { multipart: true }
+  );
+  assert.deepEqual(stored[4], { where: typed, note: 'ring twice' }, 'marker for another field');
+  await submissions.submit('s', { where: jsonText, _addressPins: 'where' }, meta);
+  assert.equal(stored[5].where, jsonText, 'JSON bodies are never decoded, even when marked');
 
   // Admin static map: the poles are clamped instead of looping forever.
   for (const lat of [-90, 90, -89.9, 0]) {
